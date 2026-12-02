@@ -47,8 +47,11 @@ Two ways, both run as written on 2026-11-03 against the public repository:
   npm install -g .
   ```
 
-  (`npm install -g github:CodeLead-ai/codelead-pinboard` does not work yet: npm builds the package
-  at install time without its build tools. The clone has them.)
+  (A global install straight from git, `npm install -g github:CodeLead-ai/codelead-pinboard`,
+  stops at "tsc: command not found" on npm 10 and 11: npm builds the package in a copy, and carries
+  the global setting into the step that should put the build tools in that copy, so they never
+  arrive. Install it in the project, or from a clone as above; npm 12.2.3 does it right, with
+  `--allow-git=all`.)
 
 The package is not on the npm registry.
 
