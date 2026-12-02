@@ -16,6 +16,7 @@ import {
   defaultBoardConfig,
   getCard,
   initBoard,
+  isPackageGuide,
   moveCard,
   readBoardConfig,
   readEvents,
@@ -424,6 +425,37 @@ describe("a board made before Ready", () => {
     expect(fs.readFileSync(guide, "utf8")).toBe(agentsGuide(readBoardConfig(crlf.dir).config).replace(/\n/g, "\r\n"));
   });
 
+  it("writes the guide again in the words of the program that runs it, from any text the package wrote: either name, or the text before the command was a parameter", async () => {
+    // The guide as the package wrote it before its commands were a parameter: CodeLead's words, no sentence on the other name.
+    const older = (config: BoardConfig): string => agentsGuide(config, { command: "codelead board" }).replace(/The same commands may be installed under another program's name, as `pinboard …`: when one name\nis not found, try the other\.\n/, "");
+    const texts: Array<[string, (config: BoardConfig) => string]> = [
+      ["before the parameter", older],
+      ["codelead board", (config) => agentsGuide(config, { command: "codelead board" })],
+      ["pinboard", (config) => agentsGuide(config)]
+    ];
+    for (const [what, text] of texts) {
+      for (const command of ["pinboard", "codelead board"]) {
+        const b = await board({ old: true });
+        const before = readBoardConfig(b.dir).config;
+        fs.writeFileSync(path.join(b.dir, "AGENTS.md"), text(before));
+        expect([what, command, addReadyColumn(b.ctx, { command }).guide]).toEqual([what, command, "written"]);
+        expect(fs.readFileSync(path.join(b.dir, "AGENTS.md"), "utf8")).toBe(agentsGuide(readBoardConfig(b.dir).config, { command }));
+      }
+    }
+    const b = await board({ old: true });
+    const before = readBoardConfig(b.dir).config;
+    expect(older(before)).not.toBe(agentsGuide(before, { command: "codelead board" }));
+    expect(isPackageGuide(older(before), before)).toBe(true);
+    // Another host's words count as the package's for that host only.
+    expect(isPackageGuide(agentsGuide(before, { command: "acme board" }), before)).toBe(false);
+    expect(isPackageGuide(agentsGuide(before, { command: "acme board" }), before, { command: "acme board" })).toBe(true);
+    // The lines given for a guide someone changed name the same command.
+    fs.appendFileSync(path.join(b.dir, "AGENTS.md"), "\n## House rules\nOne card per ask.\n");
+    const kept = addReadyColumn(b.ctx, { command: "codelead board" });
+    expect(kept.guide).toBe("kept");
+    expect(kept.section).toContain("`codelead board take --as <you>`");
+  });
+
   it("puts the column at the end of a board without In progress, and refuses a column ready that is not the person's", async () => {
     const b = await board({ old: true });
     const config = readBoardConfig(b.dir).config;
@@ -527,6 +559,8 @@ describe("the commands: the same check in the same words; --json carries its par
         "No card was moved."
       ].join("\n")
     );
+    // In the words of the program that ran it (this terminal's: pinboard).
+    expect(fs.readFileSync(path.join(b.dir, "AGENTS.md"), "utf8")).toBe(agentsGuide(readBoardConfig(b.dir).config, { command: "pinboard" }));
     expect(await runBoardAddReady({}, b.deps)).toBe(0);
     expect(b.said()).toBe('The board has Ready already (the column "ready", between Pinned and In progress); nothing was written.');
     expect(await runBoardAddReady({ json: true }, b.deps)).toBe(0);
@@ -537,6 +571,7 @@ describe("the commands: the same check in the same words; --json carries its par
     expect(await runBoardAddReady({}, edited.deps)).toBe(0);
     const said = edited.said();
     expect(said).toContain('AGENTS.md is left as it is: it is not the text this package wrote for the board (someone changed it). Add these lines to it, before "## Work the person asked for":\n\n## Ready\nReady is the person\'s column');
+    expect(said).toContain("`pinboard take --as <you>`");
     expect(said.endsWith("\n\nNo card was moved.")).toBe(true);
   });
 });

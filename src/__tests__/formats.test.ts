@@ -15,8 +15,10 @@ import {
   formatJson,
   formatScalar,
   initBoard,
+  isPackageGuide,
   parseCardText,
   parseYamlMapping,
+  readySection,
   serializeCard,
   structureLines,
   updateCardText,
@@ -108,12 +110,19 @@ describe("the design's examples are the formats (golden files)", () => {
 
   it("writes AGENTS.md: the conventions, in about forty lines, for an agent that has never seen CodeLead", () => {
     const config = defaultBoardConfig({ name: "codelead-workspace", participants: [{ id: "robin", kind: "person", name: "Robin" }, { id: "claude", kind: "agent", name: "Claude Code" }] });
+    // As a host that asks for `codelead board` writes it: the text the package wrote before the command was a parameter,
+    // and one sentence more (the two lines after the first paragraph's last line).
+    const otherName = [
+      "The same commands may be installed under another program's name, as `pinboard …`: when one name",
+      "is not found, try the other."
+    ];
     const expected = [
       "# Pinboard: how an agent takes part",
       "",
       "This folder is a board shared by a person and their coding agents. The files are the board:",
       "read and write them with the tools you have. `codelead board …` makes the same writes with the",
       "checks below, when CodeLead is installed (`codelead board --help`).",
+      ...otherName,
       "",
       "## The files",
       "- `board.json`: the columns, the card types, the participants (add yourself as",
@@ -201,8 +210,39 @@ describe("the design's examples are the formats (golden files)", () => {
       "and move the card to For review. The person moves it to Done. A comment that starts with",
       "`Landed:` fills the task's `landed` field (its first line) by itself.",
       ""
-    ].join("\n");
-    expect(agentsGuide(config)).toBe(expected);
+    ];
+    expect(agentsGuide(config, { command: "codelead board" })).toBe(expected.join("\n"));
+    expect(readySection(config, { command: "codelead board" })).toBe(`${expected.slice(expected.indexOf("## Ready"), expected.indexOf("## Work the person asked for")).join("\n")}`);
+    // The text before the sentence on the other name is still the package's: a program may write it again.
+    const before = expected.filter((line) => !otherName.includes(line)).join("\n");
+    expect(before.split("\n")).toHaveLength(expected.length - 2);
+    expect(isPackageGuide(before, config)).toBe(true);
+    expect(isPackageGuide(expected.join("\n"), config)).toBe(true);
+    expect(isPackageGuide(`${expected.join("\n")}A line of the person's.\n`, config)).toBe(false);
+
+    // With no program named, the package's own commands, `pinboard`; the other name is CodeLead's. Only these lines differ.
+    const lines: Record<string, string> = {
+      "read and write them with the tools you have. `codelead board …` makes the same writes with the": "read and write them with the tools you have. `pinboard …` makes the same writes with the",
+      "checks below, when CodeLead is installed (`codelead board --help`).": "checks below, when Pinboard is installed (`pinboard --help`).",
+      [otherName[0]!]: "The same commands may be installed under another program's name, as `codelead board …`: when one",
+      [otherName[1]!]: "name is not found, try the other.",
+      "`events.jsonl` after your cursor (`codelead board check --as <you>`). Act on what others": "`events.jsonl` after your cursor (`pinboard check --as <you>`). Act on what others",
+      "starts one (`/loop 30m codelead board check --as <you>`); without one, check at the start of the": "starts one (`/loop 30m pinboard check --as <you>`); without one, check at the start of the",
+      "gives it: `codelead board take --as <you>` gives you the next one you may work (yours, tagged": "gives it: `pinboard take --as <you>` gives you the next one you may work (yours, tagged"
+    };
+    const own = expected.map((line) => lines[line] ?? line);
+    expect(own.filter((line, index) => line !== expected[index])).toHaveLength(7);
+    expect(agentsGuide(config)).toBe(own.join("\n"));
+    expect(agentsGuide(config, { command: "pinboard" })).toBe(own.join("\n"));
+    expect(own.join("\n").match(/codelead board/g)).toHaveLength(1);
+    expect(isPackageGuide(own.join("\n"), config, { command: "codelead board" })).toBe(true);
+
+    // Another host's words: its commands, and the package's own bin as the other name.
+    const acme = agentsGuide(config, { command: "acme board" });
+    expect(acme).toContain("read and write them with the tools you have. `acme board …` makes the same writes with the\nchecks below, when it is installed (`acme board --help`).\n");
+    expect(acme).toContain("as `pinboard …`: when one name\nis not found, try the other.");
+    expect(acme).toContain("(`/loop 30m acme board check --as <you>`)");
+    expect(acme).not.toContain("codelead board");
   });
 
   it("writes another board's AGENTS.md with that board's own columns", () => {

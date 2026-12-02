@@ -534,9 +534,11 @@ export async function runBoardInit(options: BoardInitOptions, dependencies: Boar
     const agents = (options.agent ?? []).map((text) => participantOf(text, "agent"));
     const defaults = defaultParticipants();
     const participants = [...(persons.length > 0 ? persons : defaults.filter((entry) => entry.kind === "person")), ...(agents.length > 0 ? agents : defaults.filter((entry) => entry.kind === "agent"))];
-    const written = initBoard(ctx, { ...(options.name ? { name: options.name } : {}), participants });
+    // AGENTS.md names the same commands as the paragraph for the agent: the words of the program that runs init.
+    const command = dependencies.command ?? "codelead board";
+    const written = initBoard(ctx, { ...(options.name ? { name: options.name } : {}), participants, command });
     const where = path.relative(dependencies.cwd?.() ?? process.cwd(), ctx.dir) || ".";
-    const tell = tellTheAgent(path.relative(ctx.root, ctx.dir).split(path.sep).join("/"), participants.filter((entry) => entry.kind === "agent"), DEFAULT_CHECK_MINUTES, dependencies.command ?? "codelead board");
+    const tell = tellTheAgent(path.relative(ctx.root, ctx.dir).split(path.sep).join("/"), participants.filter((entry) => entry.kind === "agent"), DEFAULT_CHECK_MINUTES, command);
     output(
       options.json
         ? JSON.stringify({ dir: ctx.dir, written, tellTheAgent: tell }, null, 2)
@@ -1054,7 +1056,7 @@ export async function runBoardValidate(options: Common, dependencies: BoardCliDe
  */
 export async function runBoardAddReady(options: Common, dependencies: BoardCliDependencies = {}): Promise<number> {
   return run(options, dependencies, (ctx, output) => {
-    const result = addReadyColumn(ctx);
+    const result = addReadyColumn(ctx, { command: dependencies.command ?? "codelead board" });
     if (options.json) {
       output(JSON.stringify(result, null, 2));
       return 0;

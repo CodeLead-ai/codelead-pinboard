@@ -4,12 +4,52 @@ import { PRIVATE_NAMES_FILE } from "./guard.js";
 import { DONE_WHEN_FIELD, LIMIT_MINUTES_FIELD, LIMIT_MONEY_FIELD, MAY_TOUCH_FIELD, READY_COLUMN_ID, READY_TAKEN_INTO, readyColumnOf } from "./ready.js";
 import { EVENT_KINDS, type BoardConfig } from "./types.js";
 
+/** How AGENTS.md names the board's commands. */
+export interface GuideOptions {
+  /**
+   * The words a person types for the board's commands, as the program that writes the guide gives
+   * them: `pinboard` (the package's own bin) when not given, or a host's, as `codelead board`.
+   */
+  command?: string;
+}
+
+/** The package's own bin: the guide's commands when no program names its own. */
+const PACKAGE_COMMAND = "pinboard";
+/** CodeLead's words for the commands, which every guide written before the command was a parameter says. */
+const CODELEAD_COMMAND = "codelead board";
+
 /**
  * AGENTS.md: the conventions any agent follows to take part, written so that an agent that has
  * never seen CodeLead can (design section 2.5). The columns, the agent's columns and the interval
- * come from the board's own board.json, so the text stays true for any board.
+ * come from the board's own board.json, so the text stays true for any board. The commands are the
+ * ones of the program that writes it (`options.command`: `pinboard` when not given), and the text
+ * says once that the same commands may be there under the other name.
  */
-export function agentsGuide(config: BoardConfig): string {
+export function agentsGuide(config: BoardConfig, options: GuideOptions = {}): string {
+  return guideText(config, options.command ?? PACKAGE_COMMAND, true);
+}
+
+/**
+ * True when `text` is a guide this package wrote for the board as `config` says, so a program may
+ * write it again without losing someone's words: under the command of `options` (`pinboard` when not
+ * given), under `pinboard` or `codelead board`, or as the package wrote it before the command was a
+ * parameter (`codelead board`, without the sentence on the other name). Compare text whose line
+ * endings are `\n`.
+ */
+export function isPackageGuide(text: string, config: BoardConfig, options: GuideOptions = {}): boolean {
+  const commands = [...new Set([options.command ?? PACKAGE_COMMAND, PACKAGE_COMMAND, CODELEAD_COMMAND])];
+  return commands.some((command) => text === guideText(config, command, true)) || text === guideText(config, CODELEAD_COMMAND, false);
+}
+
+/** The program's name in a sentence, for the words a person types for its commands. */
+function programOf(command: string): string {
+  if (command === PACKAGE_COMMAND) return "Pinboard";
+  if (command.split(" ")[0] === "codelead") return "CodeLead";
+  return "it";
+}
+
+/** The guide, its commands written as `command`; `otherName`: with the sentence on the other name (the text since it has one). */
+function guideText(config: BoardConfig, command: string, otherName: boolean): string {
   const moveTo = agentColumns(config).map((column) => (column.id === "in-progress" ? `${column.name} (only when the person asked for the work in the session)` : column.name));
   // That condition is a convention: no command can see what the person asked in a session.
   const working = agentColumns(config).find((column) => column.id === "in-progress")?.name;
@@ -32,11 +72,13 @@ export function agentsGuide(config: BoardConfig): string {
   // Where the cards of a conversation land: the first column, and the backlog when the board has one.
   const backlog = config.columns.find((column) => column.id === "backlog")?.name;
   const intake = list([...new Set([first, ...(backlog !== undefined ? [backlog] : [])])], "or");
+  // The same commands under another program's name: the package's own bin, or CodeLead's for a board the bin made.
+  const other = otherName ? `\nThe same commands may be installed under another program's name, as \`${command === PACKAGE_COMMAND ? CODELEAD_COMMAND : PACKAGE_COMMAND} …\`: when one name is not found, try the other.` : "";
   return wrapLong(`# Pinboard: how an agent takes part
 
 This folder is a board shared by a person and their coding agents. The files are the board:
-read and write them with the tools you have. \`codelead board …\` makes the same writes with the
-checks below, when CodeLead is installed (\`codelead board --help\`).
+read and write them with the tools you have. \`${command} …\` makes the same writes with the
+checks below, when ${programOf(command)} is installed (\`${command} --help\`).${other}
 
 ## The files
 - \`board.json\`: the columns, the card types, the participants (add yourself as
@@ -55,10 +97,10 @@ checks below, when CodeLead is installed (\`codelead board --help\`).
 
 ## Check
 Every \`check.intervalMinutes\` minutes, and whenever the person asks, read the lines of
-\`events.jsonl\` after your cursor (\`codelead board check --as <you>\`). Act on what others
+\`events.jsonl\` after your cursor (\`${command} check --as <you>\`). Act on what others
 wrote, then move your cursor (\`--ack\`). When nothing changed, that is one short read.
 The check every ${minutes} minutes needs a timer you do not have by yourself: in Claude Code the person
-starts one (\`/loop ${minutes}m codelead board check --as <you>\`); without one, check at the start of the
+starts one (\`/loop ${minutes}m ${command} check --as <you>\`); without one, check at the start of the
 session and whenever the person asks.
 An event whose \`data.addressed\` holds your id is addressed to you (its text mentions \`@<you>\`): the check lists those cards first, under "Addressed to you"; answer them first.
 An event with \`data.decided\` is the person's answer to a decision card, recorded in its fields: the check lists it under "Decided"; act on it as on a comment that says it.
@@ -83,7 +125,7 @@ An event with \`data.decided\` is the person's answer to a decision card, record
 - Write secrets (keys, passwords, tokens), names the project keeps private
   (\`${PRIVATE_NAMES_FILE}\`), or paths of your machine (\`<home>/…\`, \`C:\\…\`) into a card. Cite files
   by their path in the repository, or \`<repository>:<path>\` for another repository. The commands refuse such a text, a path that starts with \`~/\` included.
-${ready ? `\n${readySection(config)}` : ""}
+${ready ? `\n${readySection(config, { command })}` : ""}
 ## Work the person asked for
 When it is done: comment with what landed (the commit, the evidence record's id, the files),
 and move the card to ${review}.${done ? ` The person moves it to ${done}.` : ""} A comment that starts with \`Landed:\` fills the task's \`landed\` field (its first line) by itself.
@@ -94,16 +136,17 @@ ${codeleadSection(config)}`);
  * The section of AGENTS.md on Ready, for a board that has the column (empty otherwise): what the
  * column means, what a card there says, that the board gives an agent its card (take, with a claim it
  * renews and that runs out), one real exchange, and what an agent never does there. `add-ready` prints
- * it for a guide it leaves as it is.
+ * it for a guide it leaves as it is. Its command is `options.command` (`pinboard` when not given).
  */
-export function readySection(config: BoardConfig): string {
+export function readySection(config: BoardConfig, options: GuideOptions = {}): string {
   const ready = readyColumnOf(config);
   if (!ready) return "";
+  const command = options.command ?? PACKAGE_COMMAND;
   const into = config.columns.find((column) => column.id === READY_TAKEN_INTO)?.name;
   const review = config.columns.find((column) => column.id === "for-review")?.name ?? "the review column";
   const minutes = dispatchOf(config).leaseMinutes;
   const take = into
-    ? `You do not pick the card; the board gives it: \`codelead board take --as <you>\` gives you the next one you may work (yours, tagged \`for:<you>\`, first) in ${into}, held for you by a claim for ${minutes} minutes, or says why there is none. Renew the claim while you work (\`renew <id> --as <you>\`), and hand the card to ${review} when it is done; \`release <id> --as <you> --reason "…"\` gives it back. A claim not renewed runs out, and the next take puts the card back in ${ready.name}. For example: \`take --as claude\` says "Took #3 (task): Rate-limit the sign-in form" and until when claude holds it; claude works, runs \`renew 3 --as claude\` every few minutes, then \`move 3 --to for-review --as claude --comment "Landed: 4f2a9c1"\`. Never move a card into ${ready.name} or out of it, or change those fields or a \`for:\` tag while it is there or held: the commands refuse it.`
+    ? `You do not pick the card; the board gives it: \`${command} take --as <you>\` gives you the next one you may work (yours, tagged \`for:<you>\`, first) in ${into}, held for you by a claim for ${minutes} minutes, or says why there is none. Renew the claim while you work (\`renew <id> --as <you>\`), and hand the card to ${review} when it is done; \`release <id> --as <you> --reason "…"\` gives it back. A claim not renewed runs out, and the next take puts the card back in ${ready.name}. For example: \`take --as claude\` says "Took #3 (task): Rate-limit the sign-in form" and until when claude holds it; claude works, runs \`renew 3 --as claude\` every few minutes, then \`move 3 --to for-review --as claude --comment "Landed: 4f2a9c1"\`. Never move a card into ${ready.name} or out of it, or change those fields or a \`for:\` tag while it is there or held: the commands refuse it.`
     : `Leave its cards where they are: the board has no column to take them into. Never move a card into ${ready.name}, or change those fields while it is there: the commands refuse it.`;
   return wrapLong(`## ${ready.name}
 ${ready.name} is the person's column of the cards an agent may pick up by itself: moving a card there is the person's ask for the work. A card there says how to tell it is done (\`fields.${DONE_WHEN_FIELD}\`), what it may touch (\`fields.${MAY_TOUCH_FIELD}\`) and its limit (\`fields.${LIMIT_MINUTES_FIELD}\`, \`fields.${LIMIT_MONEY_FIELD}\`): keep to them. ${take}

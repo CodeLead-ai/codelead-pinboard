@@ -959,10 +959,15 @@ Every refusal, by the code `--json` gives it:
 A command given several ids answers for each card; it exits 2 when every refusal is of the
 first three codes, and 1 when any is a rule's.
 
-The words of a refusal, of `AGENTS.md` and of the page still name the command as CodeLead
-gives it (`codelead board init`, `codelead board validate`): the package was extracted from
-CodeLead without changing a word, so a host's board reads as before. Under the bin, read them
-as `pinboard init`, `pinboard validate`.
+`AGENTS.md` names the commands of the program that wrote it: `pinboard …` from the bin, the
+host's words from a host (`codelead board …`, the `command` of `createBoardCommand`). It also
+says, once, that the same commands may be there under the other name. A board made earlier keeps
+its file until `add-ready` writes it again.
+
+The words of a refusal and of the page still name the command as CodeLead gives it
+(`codelead board init`, `codelead board validate`): the package was extracted from CodeLead
+without changing a word, so a host's board reads as before. Under the bin, read them as
+`pinboard init`, `pinboard validate`.
 
 ## How a host embeds it
 

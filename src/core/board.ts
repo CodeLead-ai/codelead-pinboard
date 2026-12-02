@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { agentsGuide, readySection } from "./agents.js";
+import { agentsGuide, isPackageGuide, readySection, type GuideOptions } from "./agents.js";
 import {
   agentColumns,
   boardConfigPath,
@@ -1454,6 +1454,8 @@ export interface InitOptions {
   name?: string;
   /** The participants; the user of this machine as the person and Claude Code as the agent when not given. */
   participants?: Participant[];
+  /** The words a person types for the board's commands, which AGENTS.md names: `pinboard` when not given, or a host's (`codelead board`). */
+  command?: string;
 }
 
 /** The user of this machine as the board's person (`robin` → Robin), and Claude Code as its agent. */
@@ -1499,7 +1501,7 @@ export function initBoard(ctx: BoardContext, options: InitOptions = {}): string[
   };
   fs.mkdirSync(ctx.dir, { recursive: true });
   create("board.json", boardConfigText(config));
-  create("AGENTS.md", agentsGuide(config));
+  create("AGENTS.md", agentsGuide(config, options.command !== undefined ? { command: options.command } : {}));
   create("events.jsonl", "");
   create(".gitignore", GITIGNORE);
   for (const folder of ["items", "cursors"]) {
@@ -1534,11 +1536,12 @@ export interface ReadyColumnResult {
  * Gives a board made before Ready its Ready column (ready.ts), once: board.json gains the column
  * before In progress (or at the end, on a board without one), every other column and key kept, and
  * AGENTS.md is written again from it when it is still the text this package wrote for the board as
- * it was; a guide someone changed is left as it is. No card moves and no event is written. A board
- * that has Ready already is left as it is; a column "ready" the person does not own is refused, in
- * words that say how to go on.
+ * it was (`isPackageGuide`); a guide someone changed is left as it is. The guide written names the
+ * commands as `options.command` (`pinboard` when not given), as `initBoard` does. No card moves and
+ * no event is written. A board that has Ready already is left as it is; a column "ready" the person
+ * does not own is refused, in words that say how to go on.
  */
-export function addReadyColumn(ctx: BoardContext): ReadyColumnResult {
+export function addReadyColumn(ctx: BoardContext, options: GuideOptions = {}): ReadyColumnResult {
   return withBoardLock(ctx.dir, () => {
     const file = readBoardConfig(ctx.dir);
     const { config } = file;
@@ -1568,17 +1571,17 @@ export function addReadyColumn(ctx: BoardContext): ReadyColumnResult {
     writeBoardConfig(ctx.dir, file, next);
     let guide: ReadyColumnResult["guide"];
     if (current === undefined) {
-      writeFileAtomic(guidePath, agentsGuide(next));
+      writeFileAtomic(guidePath, agentsGuide(next, options));
       guide = "created";
     } else {
       // Compared as text: a checkout that turned the line endings keeps them, and its guide is still the package's.
       const { text, eol, bom } = splitText(current);
-      if (text === agentsGuide(config)) {
-        writeFileAtomic(guidePath, joinText(agentsGuide(next), eol, bom));
+      if (isPackageGuide(text, config, options)) {
+        writeFileAtomic(guidePath, joinText(agentsGuide(next, options), eol, bom));
         guide = "written";
       } else guide = "kept";
     }
-    return { added: true, column: columns[at]!, ...place(columns, at), guide, ...(guide === "kept" ? { section: readySection(next) } : {}) };
+    return { added: true, column: columns[at]!, ...place(columns, at), guide, ...(guide === "kept" ? { section: readySection(next, options) } : {}) };
   });
 }
 

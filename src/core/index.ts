@@ -4,7 +4,7 @@
  * (sanitize.ts) or by the host's, given as `sanitizer` in the board's options. The CLI
  * (`pinboard`, or a host's `board` command), the page's process and the import are its clients.
  */
-export { agentsGuide, readySection } from "./agents.js";
+export { agentsGuide, isPackageGuide, readySection, type GuideOptions } from "./agents.js";
 export {
   agentColumns,
   boardConfigPath,

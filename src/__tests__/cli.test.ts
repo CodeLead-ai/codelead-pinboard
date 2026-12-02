@@ -93,7 +93,8 @@ describe("codelead board, command by command, through each command's function", 
     // ... and Ready (the column an agent may pick a card up from by itself): the second half of the first rule of Never, and its section, nine.
     // ... and the dispatcher (take, the claim, renew, release, the claim's event kinds): seven more.
     // ... and scheduled cards (they come into Ready like any other; an agent never makes a schedule; their event kinds): three more.
-    expect(guide.split("\n").length).toBeLessThanOrEqual(92);
+    // ... and the same commands under another program's name (`pinboard`, `codelead board`): two more.
+    expect(guide.split("\n").length).toBeLessThanOrEqual(94);
     expect(fs.readFileSync(path.join(term.dir, ".gitignore"), "utf8")).toBe("cursors/\n.board.lock\nprivate-names.txt\n.*.tmp\n.local/\n");
     expect(await runBoardInit({}, term.deps)).toBe(1);
     expect(term.said()).toBe(`A board is already at ${term.dir} (board.json is there); nothing was written.`);
