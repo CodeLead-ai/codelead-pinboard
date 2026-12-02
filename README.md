@@ -1021,6 +1021,10 @@ createCard(ctx, "claude", { type: "task", title: "Write the tests" });
 A refusal is thrown as a `BoardRefusal` (`isBoardRefusal(error)`), with a `code` and the
 refusal's words.
 
+The page's rule for a decision that still waits on you is the core's too:
+`waitsForDecision(card, board)`, with `lastColumnOf(board)`. It takes a card as the core reads it
+or as the page's process sends it.
+
 ## The page
 
 The page's sources are in `src/page` (React, Vite). The package ships its build in `dist/page`:

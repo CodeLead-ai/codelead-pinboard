@@ -15,6 +15,7 @@ import type {
   ThemeChoicesInfo,
   WritePayload
 } from "../../server/contract.js";
+import { lastColumnOf } from "../../core/decisions.js";
 import { choicesFor, defaultPreferences, effectiveTheme, THEME_BACKGROUND } from "../../core/themes.js";
 import { api, Refused, wordsOf } from "./api.js";
 import { backdropText, columnEdge } from "./appearance.mjs";
@@ -22,7 +23,7 @@ import { BoardView } from "./Board.js";
 import { BulkBar } from "./BulkBar.js";
 import { CardPanel, type PanelActions } from "./CardPanel.js";
 import { FilterBar } from "./FilterBar.js";
-import { cardAbove, classes, columnCards, columnName, keyOf, lastColumnOf, matches, onBoard, rankFor, readFilter, readStack, writeQuery, type Filter, type ReadyRefusal } from "./model.js";
+import { cardAbove, classes, columnCards, columnName, keyOf, matches, onBoard, rankFor, readFilter, readStack, writeQuery, type Filter, type ReadyRefusal } from "./model.js";
 import { inProject, NO_PROJECT, projectEntries, projectTags, readProject } from "./projects.mjs";
 import { ProjectMenu } from "./ProjectMenu.js";
 import { SchedulesMenu } from "./Schedules.js";

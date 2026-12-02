@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { waitsForDecision } from "../../core/decisions.js";
 import type { BoardPayload, CardSummary, ColumnInfo, NewCardInput } from "../../server/contract.js";
 import { BubbleIcon, CheckIcon, CloseIcon, CollapseIcon, ExpandIcon, FlagIcon, GearIcon, MoreIcon, PlusIcon, TypeChip } from "./icons.js";
 import { useMentionPicker } from "./Mentions.js";
@@ -23,7 +24,6 @@ import {
   onBoard,
   participantName,
   waitLine,
-  waitsForDecision,
   type Filter,
   type ReadyRefusal
 } from "./model.js";

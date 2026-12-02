@@ -67,9 +67,10 @@ function newestSource(dir: string): number {
   return newest;
 }
 
-/** The files outside the page's folder that its build bundles: the core's rule of mentions and its catalogue of themes, which the page shares. */
+/** The files outside the page's folder that its build bundles: the core's rules of mentions and of a decision that waits on the person, and its catalogue of themes, which the page shares. */
 const SHARED_SOURCES = [
   ["..", "core", "mentions.ts"],
+  ["..", "core", "decisions.ts"],
   ["..", "core", "themes.ts"]
 ];
 

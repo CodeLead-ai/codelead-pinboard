@@ -103,6 +103,7 @@ export {
 export { BULK_LIMIT, bulkWrite, PROJECT_PREFIX, projectNameRefusal, refusalReason, type BulkBefore, type BulkCardResult, type BulkInput, type BulkOperation } from "./bulk.js";
 export { appendCommentText, cardFileName, KNOWN_KEYS, normalizeBody, parseCardText, REQUIRED_KEYS, serializeCard, structureLines, THREAD_HEADING, updateCardText } from "./card.js";
 export { cursorPath, readCursor } from "./cursors.js";
+export { lastColumnOf, waitsForDecision, type ColumnsInOrder, type DecisionCard } from "./decisions.js";
 export { commentAndMove, describeCommentAndMove, describeDecision, describeEvent, eventLines } from "./describe.js";
 export { cardColorOf, checkedAsk, checkedDecided, colorName, colorWords, decisionProblems, isDecisionDay, readDecision, requireCardColor, type DecisionWriter } from "./marks.js";
 export { mentionAt, mentionCandidate, mentionsIn, mentionTokens, participantNamed, withoutCode, type MentionTarget, type MentionToken } from "./mentions.js";

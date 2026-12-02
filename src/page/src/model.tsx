@@ -139,16 +139,6 @@ export function askLine(ask: string, max = 240): { text: string; cut: boolean } 
   return { text: `${(space > max * 0.6 ? room.slice(0, space) : room).replace(/[\s,;:—–-]+$/, "")}…`, cut: true };
 }
 
-/** The board's last column (Done), where a card's work is over. */
-export function lastColumnOf(board: BoardPayload): string | undefined {
-  return board.columns[board.columns.length - 1]?.id;
-}
-
-/** A decision that still waits on the person (not decided, not in Done, not archived): its tile shows when its ask is missing. */
-export function waitsForDecision(card: CardSummary, board: BoardPayload): boolean {
-  return card.type === "decision" && !card.decided && card.archived === undefined && card.column !== lastColumnOf(board);
-}
-
 /** A card colour's name ("red"), from the board's palette. */
 export function colorNameOf(board: BoardPayload, hex: string | undefined): string | undefined {
   return hex === undefined ? undefined : (board.colors.find((color) => color.hex === hex)?.name ?? hex);
