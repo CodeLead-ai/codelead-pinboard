@@ -308,13 +308,6 @@ export const RevealIcon = (props: IconProps) => (
   </Svg>
 );
 
-/** Open a file with its program: a box with an arrow out of its corner. */
-export const OpenIcon = (props: IconProps) => (
-  <Svg {...props}>
-    <path d="M7 3H3.8a1 1 0 0 0-1 1v8.2a1 1 0 0 0 1 1H12a1 1 0 0 0 1-1V9M9.6 2.8h3.6v3.6M13.2 2.8 7.6 8.4" />
-  </Svg>
-);
-
 /** The CodeLead-AI mark (navy disc, the C in the blue to cyan gradient, the L in white), as the run report draws it. */
 export function BrandMark({ size = 26 }: { size?: number }) {
   return (

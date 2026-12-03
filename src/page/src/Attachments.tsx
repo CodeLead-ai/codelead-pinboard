@@ -113,7 +113,10 @@ export interface AttachActions {
 }
 
 /** One file to attach: a path of this machine the board's process checked, or a File the page holds (its bytes, no path). */
-export type AttachItem = { kind: "path"; check: AttachmentCheck } | { kind: "file"; file: File };
+export type AttachItem =
+  /** `replaces`: a link of the card the copy takes the place of (Copy into the board, on its tile). */
+  | { kind: "path"; check: AttachmentCheck; replaces?: { path: string; lines?: string } }
+  | { kind: "file"; file: File };
 
 /** What waits on the person: the choice between a link and a copy, the confirmation of a large copy, a refused copy with Link offered. */
 type Pending =
@@ -131,7 +134,8 @@ function sizeOf(item: AttachItem): number | undefined {
 
 /** Whether a link can be made: a path the process can cite (in a project, or under the home folder). */
 function linkable(item: AttachItem): boolean {
-  return item.kind === "path" && item.check.path !== undefined && item.check.linkRefused === undefined;
+  // A link being replaced by its copy is linked already: "Link instead" is no way out for it.
+  return item.kind === "path" && item.replaces === undefined && item.check.path !== undefined && item.check.linkRefused === undefined;
 }
 
 /** A file in a project of the workspace: linked with no question. */
@@ -218,7 +222,12 @@ export function useAttachments(options: { id: string; updated: string | undefine
       const refused =
         item.kind === "file"
           ? await actions.write(id, () => api.upload(id, item.file, item.file.name, { ...(large ? { large: true } : {}), ...(latest.current.updated ? { expectUpdated: latest.current.updated } : {}) }))
-          : await actions.write(id, () => api.update(id, latest.current.updated, { copyAttachments: [{ path: item.check.given, ...(item.check.lines ? { lines: item.check.lines } : {}), ...(large ? { large: true } : {}) }] }));
+          : await actions.write(id, () =>
+              api.update(id, latest.current.updated, {
+                ...(item.replaces ? { removeAttachments: [item.replaces] } : {}),
+                copyAttachments: [{ path: item.check.given, ...(item.check.lines ? { lines: item.check.lines } : {}), ...(large ? { large: true } : {}) }]
+              })
+            );
       if (!refused) continue;
       if (refused.code === "attachment" && refused.copy.confirm) {
         setPending({ kind: "large", items: [item], large: [{ name: nameOf(item), size: refused.copy.size ?? 0 }] });
@@ -270,27 +279,18 @@ export function useAttachments(options: { id: string; updated: string | undefine
     setPending({ kind: "choose", items: files.map((file) => ({ kind: "file", file })) });
   }, []);
 
-  const copyLink = useCallback(async (attachment: AttachmentLine): Promise<void> => {
-    const { id, actions } = latest.current;
-    const refused = await actions.write(id, () =>
-      api.update(id, latest.current.updated, { removeAttachments: [{ path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}) }], copyAttachments: [{ path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}) }] })
-    );
-    if (!refused) return;
-    if (refused.code === "attachment" && refused.copy.confirm) {
-      const size = refused.copy.size ?? 0;
-      const ok = window.confirm(`${attachment.name ?? attachment.label} is ${sizeText(size)}. A copy from 5 MB makes the repository heavier for everyone who has it. Copy it anyway?`);
-      if (!ok) return;
-      const again = await actions.write(id, () =>
-        api.update(id, latest.current.updated, {
-          removeAttachments: [{ path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}) }],
-          copyAttachments: [{ path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}), large: true }]
-        })
-      );
-      if (again) actions.say(again.message);
-      return;
-    }
-    actions.say(refused.message);
-  }, []);
+  const copyLink = useCallback(
+    async (attachment: AttachmentLine): Promise<void> => {
+      // The link's own path is the source, and the copy takes the link's place in the same write.
+      const item: AttachItem = {
+        kind: "path",
+        replaces: { path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}) },
+        check: { given: attachment.path, path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}), name: attachment.name ?? attachment.label, exists: true, copyable: true }
+      };
+      await copy([item], false);
+    },
+    [copy]
+  );
 
   const choose = useCallback(
     async (how: "link" | "copy"): Promise<void> => {
