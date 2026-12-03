@@ -31,7 +31,7 @@ export function samePart(left: unknown, right: unknown): boolean {
  * begins from it (the base); a save sends the base, and while the card still says what the editor
  * began from, the editor takes the card's newest `updated` as the one it read (the page's own writes
  * to other parts, anyone's, do not make it stale). After a conflict the person has the other version
- * in front of them: saving again keeps theirs over it.
+ * in front of them: saving again (Keep mine) puts the person's text in its place.
  */
 export function useEdit<T>(updated: string, current: unknown, save: Save<T>) {
   const [editing, setEditing] = useState(false);

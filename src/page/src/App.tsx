@@ -749,7 +749,7 @@ export function App() {
        */
       save: async (key: string, changes: CardChangesInput, base: CardBaseInput, expectUpdated: string): Promise<SaveAnswer> => {
         let expect = expectUpdated;
-        for (let attempt = 1; ; attempt += 1) {
+        for (let sentAgain = 0; ; sentAgain += 1) {
           try {
             applyWrite(await api.update(key, expect, changes, base));
             return null;
@@ -757,7 +757,7 @@ export function App() {
             if (!(error instanceof Refused) || !error.stale) return wordsOf(error);
             const fresh = await loadDetail(key, false);
             if (error.parts.length > 0) return { conflict: error.parts };
-            if (attempt >= 3 || !fresh) return `${error.message} The page has read it again.`;
+            if (sentAgain >= 3 || !fresh) return `${error.message} The page has read it again.`;
             expect = fresh.card.updated;
           }
         }

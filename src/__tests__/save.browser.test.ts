@@ -268,7 +268,8 @@ describe.skipIf(!browser)("saving on the page while the card changes", () => {
     const reads = new RegExp(`/api/items/${id}(\\?.*)?$`);
     await page.route(reads, async (route) => {
       if (route.request().method() === "GET") await new Promise((resolve) => setTimeout(resolve, 1500));
-      await route.continue();
+      // A read still held when the route is taken away was let through already.
+      await route.continue().catch(() => undefined);
     });
     await nextSecond();
     addComment(ctx, id, { as: "claude", body: "Tests pass on my side." });
@@ -283,6 +284,41 @@ describe.skipIf(!browser)("saving on the page while the card changes", () => {
     await expect.poll(() => getCard(ctx, id).card.thread.map((comment) => comment.body)).toEqual(["Tests pass on my side.", "Over to review: the importer is done."]);
     expect(await panel().getByTestId("reply").locator(".refusal").count()).toBe(0);
     await page.unroute(reads);
+    await closeAll();
+  });
+
+  it("sends a save again, without a word, when the card's file changed while it was written (a refusal that names no part); three times at most", async () => {
+    const id = card("Retry the save");
+    await open(id, "Retry the save");
+    const race = { status: 409, contentType: "application/json", body: JSON.stringify({ refused: "stale", message: `Refused: items/${String(id).padStart(4, "0")}-retry-the-save.md changed while it was being written; nothing was written. Read the card again and redo the change.` }) };
+    let puts = 0;
+    const writes = new RegExp(`/api/items/${id}$`);
+    await page.route(writes, (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      puts += 1;
+      return puts === 1 ? route.fulfill(race) : route.continue();
+    });
+    await panel().getByRole("button", { name: "Edit the title" }).click();
+    await panel().getByLabel("the title").fill("Retry the save, once");
+    await panel().getByRole("button", { name: "Save" }).click();
+    await expect.poll(() => panel().locator(".panel-title").textContent()).toBe("Retry the save, once");
+    expect(puts).toBe(2);
+    expect(await panel().locator(".refusal").count()).toBe(0);
+    await page.unroute(writes);
+    // Refused so every time: after the first try and three more, the words show, and the text stays.
+    puts = 0;
+    await page.route(writes, (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      puts += 1;
+      return route.fulfill(race);
+    });
+    await panel().getByRole("button", { name: "Edit the title" }).click();
+    await panel().getByLabel("the title").fill("Retry the save, in vain");
+    await panel().getByRole("button", { name: "Save" }).click();
+    await expect.poll(() => panel().locator(".refusal").textContent()).toMatch(/changed while it was being written; nothing was written\. .* The page has read it again\.$/);
+    expect(puts).toBe(4);
+    expect(await panel().getByLabel("the title").inputValue()).toBe("Retry the save, in vain");
+    await page.unroute(writes);
     await closeAll();
   });
 
