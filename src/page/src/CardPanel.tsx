@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import type { BoardPayload, CardBaseInput, CardChangesInput, CardColor, CardDetail, EventItem, WritePayload } from "../../server/contract.js";
 import type { Refused } from "./api.js";
 import { AttachDialog, AttachmentAdder, AttachmentTiles, DropTarget, hostOf, PasteHint, useAttachments } from "./Attachments.js";
@@ -17,6 +17,7 @@ import {
   type ChangedBy,
   type Decided,
   type DraftReport,
+  type Drafts,
   type Save,
   type SaveAnswer
 } from "./Editors.js";
@@ -62,8 +63,11 @@ export interface PanelActions {
   back: () => void;
   crumb: (index: number) => void;
   close: () => void;
-  /** The panel's editors that hold text not saved (each one's words), or none: the page asks once before it closes the card on them. */
-  drafts: (id: string, unsaved: string[]) => void;
+  /**
+   * How the page reads, at the moment it would close the card, the words of the panel's editors that
+   * hold text not saved (it asks once before closing on them); null once the panel is gone.
+   */
+  drafts: (id: string, unsaved: (() => string[]) | null) => void;
 }
 
 /** The words of the parts a refusal names ("the type", "the colour", "the field size"). */
@@ -142,31 +146,43 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
     if (top) scroller.current?.focus({ preventScroll: true });
   }, [top, id]);
 
-  // The panel's open editors (DraftsContext): the page asks before it closes the card on text not saved,
-  // and an open editor stays on screen whatever the card becomes meanwhile (another type, out of Ready).
+  // The panel's open editors (DraftsContext): the page asks before it closes the card on text not saved
+  // (reading each editor as it is at that moment), and an open editor stays on screen whatever the card
+  // becomes meanwhile (another type, out of Ready).
   const [drafts, setDrafts] = useState<Record<string, DraftReport>>({});
-  const report = useCallback((editor: string, entry: DraftReport | null) => {
-    setDrafts((previous) => {
-      const had = previous[editor];
-      if (entry === null) {
-        if (!had) return previous;
-        const { [editor]: _gone, ...rest } = previous;
-        return rest;
+  const watched = useRef(new Map<string, () => DraftReport | null>());
+  const keeper: Drafts = useMemo(
+    () => ({
+      watch: (editor, read) => {
+        watched.current.set(editor, read);
+        return () => {
+          watched.current.delete(editor);
+        };
+      },
+      report: (editor, entry) => {
+        setDrafts((previous) => {
+          const had = previous[editor];
+          if (entry === null) {
+            if (!had) return previous;
+            const { [editor]: _gone, ...rest } = previous;
+            return rest;
+          }
+          if (had && had.label === entry.label && had.dirty === entry.dirty && had.part === entry.part) return previous;
+          return { ...previous, [editor]: entry };
+        });
       }
-      if (had && had.label === entry.label && had.dirty === entry.dirty && had.part === entry.part) return previous;
-      return { ...previous, [editor]: entry };
-    });
-  }, []);
-  const unsaved = Object.values(drafts)
-    .filter((entry) => entry.dirty)
-    .map((entry) => entry.label)
-    .join("\n");
+    }),
+    []
+  );
   const tellDrafts = useRef(actions.drafts);
   tellDrafts.current = actions.drafts;
   useEffect(() => {
-    tellDrafts.current(id, unsaved === "" ? [] : unsaved.split("\n"));
-  }, [id, unsaved]);
-  useEffect(() => () => tellDrafts.current(id, []), [id]);
+    tellDrafts.current(id, () => [...watched.current.values()].flatMap((read) => {
+      const draft = read();
+      return draft?.dirty ? [draft.label] : [];
+    }));
+    return () => tellDrafts.current(id, null);
+  }, [id]);
   const open = new Set(Object.values(drafts).flatMap((entry) => (entry.part !== undefined ? [entry.part] : [])));
 
   const card = detail?.card;
@@ -221,7 +237,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
   };
 
   return (
-    <DraftsContext.Provider value={report}>
+    <DraftsContext.Provider value={keeper}>
     <aside
       className={classes("panel", top && "panel-top", attaching.dragging && "panel-dragging")}
       style={{ ["--below" as string]: below }}

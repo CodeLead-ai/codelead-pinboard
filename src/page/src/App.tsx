@@ -213,8 +213,8 @@ export function App() {
   const [confirm, setConfirm] = useState<string | null>(null);
   // Closing cards whose editors hold text not saved waits on the person's answer: what is not saved, and what closing does.
   const [leaving, setLeaving] = useState<{ lines: string[]; go: () => void } | null>(null);
-  /** Per open card, the words of its editors that hold text not saved (CardPanel tells them). */
-  const unsavedRef = useRef(new Map<string, string[]>());
+  /** Per open card, how to read the words of its editors that hold text not saved, at the moment it would close (CardPanel gives it). */
+  const unsavedRef = useRef(new Map<string, () => string[]>());
   const [toThread, setToThread] = useState<string | null>(null);
   // The cards whose move to Ready the board refused, by key: what each does not say yet (its panel shows the check, its tile a line).
   const [readyRefused, setReadyRefused] = useState<Record<string, ReadyRefusal>>({});
@@ -647,7 +647,7 @@ export function App() {
     const lines = stackRef.current
       .filter((key) => !next.includes(key))
       .flatMap((key) => {
-        const labels = unsavedRef.current.get(key) ?? [];
+        const labels = unsavedRef.current.get(key)?.() ?? [];
         return labels.length > 0 ? [`#${key}: ${labels.join(", ")}`] : [];
       });
     if (lines.length === 0) go();
@@ -655,7 +655,7 @@ export function App() {
   }, []);
 
   /** Whether an open card's editors hold text not saved: such a card stays open when the person archives it. */
-  const keepsText = useCallback((key: string): boolean => (unsavedRef.current.get(key) ?? []).length > 0, []);
+  const keepsText = useCallback((key: string): boolean => (unsavedRef.current.get(key)?.() ?? []).length > 0, []);
 
   const openCard = useCallback(
     (key: string, mode: "root" | "push" = "root", thread = false) => {
@@ -829,8 +829,8 @@ export function App() {
         if (words === null) say(`Moved #${key} to ${columnName(board, to)}.`);
         return { words, ...(written ? { fields: written } : {}) };
       },
-      drafts: (key: string, unsaved: string[]) => {
-        if (unsaved.length > 0) unsavedRef.current.set(key, unsaved);
+      drafts: (key: string, unsaved: (() => string[]) | null) => {
+        if (unsaved) unsavedRef.current.set(key, unsaved);
         else unsavedRef.current.delete(key);
       },
       dismissReady: forgetReady,

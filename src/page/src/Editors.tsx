@@ -93,17 +93,31 @@ export interface DraftReport {
   part?: string;
 }
 
-/** Where an editor tells its panel it is open (and whether its text is saved): the panel asks before it closes on text not saved, and keeps an open editor on screen. */
-export const DraftsContext = createContext<((editor: string, report: DraftReport | null) => void) | null>(null);
+/**
+ * Where an editor tells its panel it is open (and whether its text is saved). `watch` gives the panel a
+ * way to read the editor as it is at this moment (the page asks before it closes a card on text not
+ * saved, and must not ask about text saved a moment ago); `report` tells it in time for the panel to
+ * keep an open editor on screen.
+ */
+export interface Drafts {
+  watch: (editor: string, read: () => DraftReport | null) => () => void;
+  report: (editor: string, report: DraftReport | null) => void;
+}
+
+export const DraftsContext = createContext<Drafts | null>(null);
 
 /** Tells the panel this editor is open (`open`), and whether it holds text not saved (`dirty`). */
 export function useDraft(open: boolean, dirty: boolean, label: string, part?: string): void {
-  const report = useContext(DraftsContext);
+  const drafts = useContext(DraftsContext);
   const id = useId();
+  // The editor as it was last drawn: what the panel reads when the page asks.
+  const now = useRef<DraftReport | null>(null);
+  now.current = open ? { label, dirty, ...(part !== undefined ? { part } : {}) } : null;
+  useEffect(() => drafts?.watch(id, () => now.current), [drafts, id]);
   useEffect(() => {
-    report?.(id, open ? { label, dirty, ...(part !== undefined ? { part } : {}) } : null);
-  }, [report, id, open, dirty, label, part]);
-  useEffect(() => () => report?.(id, null), [report, id]);
+    drafts?.report(id, open ? { label, dirty, ...(part !== undefined ? { part } : {}) } : null);
+  }, [drafts, id, open, dirty, label, part]);
+  useEffect(() => () => drafts?.report(id, null), [drafts, id]);
 }
 
 /** Who changed a part last, and when, as the card's events say it ("Claude Code", "at 14:02Z"). */
