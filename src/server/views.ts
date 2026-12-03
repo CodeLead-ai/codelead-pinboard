@@ -35,7 +35,7 @@ import {
   type YamlValue
 } from "../core/index.js";
 import type { BoardPayload, CardDetail, CardSummary, EditorInfo, EventItem, NotificationGroup, NotificationsPayload, ParticipantInfo, ReadyInfo, WaitInfo } from "./contract.js";
-import { attachmentLine, mentionsIn } from "./editor.js";
+import { attachmentLine, mentionsIn, placesOf } from "./editor.js";
 
 /**
  * What the page is shown, built from the core's reads: the board with a tile per card, one card
@@ -257,7 +257,12 @@ function fieldTexts(value: YamlValue | undefined): string[] {
 /** How many of a card's events the panel's activity lists. */
 const ACTIVITY_SHOWN = 200;
 
-export function cardDetail(ctx: BoardContext, editor: EditorInfo, id: CardId): CardDetail {
+/**
+ * One card as the panel shows it. `options.projects`: the projects a host knows on this machine
+ * (a desktop app's workspace), where a card's `<project>:<path>` attachments are found when their
+ * folder is not in the workspace folder.
+ */
+export function cardDetail(ctx: BoardContext, editor: EditorInfo, id: CardId, options: { projects?: ReadonlyArray<{ name: string; folder: string }> } = {}): CardDetail {
   const { card, problems } = getCard(ctx, id);
   const view = readBoard(ctx);
   const { config } = view;
@@ -306,7 +311,7 @@ export function cardDetail(ctx: BoardContext, editor: EditorInfo, id: CardId): C
     },
     problems,
     relations,
-    attachments: card.attachments.map((attachment) => attachmentLine(attachment, editor)),
+    attachments: card.attachments.map((attachment, index) => attachmentLine(attachment, index, placesOf(editor, ctx.home, options.projects, ctx.dir))),
     activity,
     mentions: mentionsIn(texts, editor)
   };

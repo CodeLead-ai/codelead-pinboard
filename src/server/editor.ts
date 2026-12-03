@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { attachmentWhere, viewAttachment, type AttachmentPlaces } from "../core/index.js";
 import type { AttachmentLine, EditorInfo, Mention } from "./contract.js";
 
 /**
@@ -88,18 +89,34 @@ export function resolveCardPath(text: string, editor: EditorInfo, probe: Probe =
   return undefined;
 }
 
-/** An attachment as the panel lists it: the card's words, and the editor link when the file is here. */
-export function attachmentLine(attachment: { path: string; lines?: string }, editor: EditorInfo, probe: Probe = probeDisk): AttachmentLine {
-  const label = `${attachment.path}${attachment.lines ? `:${attachment.lines}` : ""}`;
-  const target = resolveCardPath(attachment.path, editor, probe);
+/**
+ * An attachment as the panel shows it: the card's words, its name, kind and place (the core's
+ * `viewAttachment`: in the repository, another repository of the workspace, a project the host
+ * knows, or the home folder), whether it is on this machine, and the editor link when it is a file
+ * here. `index` is its place in the card's list.
+ */
+export function attachmentLine(attachment: { path: string; lines?: string }, index: number, places: AttachmentPlaces, probe: Probe = probeDisk): AttachmentLine {
+  const view = viewAttachment(places, attachment, probe);
   const first = attachment.lines ? /\d+/.exec(attachment.lines) : null;
   return {
+    index,
     path: attachment.path,
     ...(attachment.lines ? { lines: attachment.lines } : {}),
-    label,
-    exists: target !== undefined,
-    ...(target?.kind === "file" ? { href: vscodeHref(target.path, first ? Number(first[0]) : target.line) } : {})
+    label: view.label,
+    name: view.name,
+    kind: view.kind,
+    ...(view.place ? { place: view.place } : {}),
+    ...(view.project !== undefined ? { project: view.project } : {}),
+    folder: view.folder,
+    where: attachmentWhere(view),
+    exists: view.exists,
+    ...(view.absolute !== undefined && view.kind !== "folder" ? { href: vscodeHref(view.absolute, first ? Number(first[0]) : undefined) } : {})
   };
+}
+
+/** Where the attachments of a board's cards can be on this machine: the repository, the workspace, the home folder, the projects a host knows. */
+export function placesOf(editor: EditorInfo, home: string, projects?: ReadonlyArray<{ name: string; folder: string }>, board?: string): AttachmentPlaces {
+  return { root: editor.root, workspace: editor.workspace, home, ...(projects && projects.length > 0 ? { projects } : {}), ...(board !== undefined ? { board } : {}) };
 }
 
 const EVIDENCE_ID = /^ev-\d{14}-[a-z0-9]{6}$/;

@@ -62,7 +62,9 @@ export function describeEvent(event: BoardEvent, config?: BoardConfig): string {
     case "tag.removed":
       return `removed the tag ${String(data.tag)}`;
     case "attachment.added":
-      return `attached ${String(data.path)}${data.lines ? `:${String(data.lines)}` : ""}`;
+      return `${data.copy === true ? "attached a copy in the board," : "attached"} ${String(data.path)}${data.lines ? `:${String(data.lines)}` : ""}`;
+    case "attachment.removed":
+      return `removed the attachment ${String(data.path)}${data.lines ? `:${String(data.lines)}` : ""}`;
     // A claim (dispatch.ts): the board gave the card to an agent from Ready, which holds it until a time it renews.
     case "claim.taken":
       return `was given it from ${column("ready")}: holds it until ${String(data.until)}${typeof data.minutes === "number" ? ` (${data.minutes} minutes)` : ""}`;

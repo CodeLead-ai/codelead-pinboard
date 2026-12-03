@@ -238,10 +238,36 @@ describe("the board's process: the API", () => {
     expect(body.card).toMatchObject({ id: 1, title: "Pick the cache strategy", column: "pinned", tags: ["repo:codelead", "area:cache"] });
     expect(body.problems).toEqual([]);
     expect(body.relations).toEqual([{ kind: "parent-of", to: 2, statedBy: 2, own: false, title: "Write the cache layer", type: "task", column: "backlog" }]);
+    // Each attachment with its name, its kind and where it is, for the panel's tiles; its place in the list names it to a host.
     expect(body.attachments).toEqual([
-      { path: "docs/plan.md", lines: "3-9", label: "docs/plan.md:3-9", exists: true, href: vscodeHref(path.join(f.root, "docs", "plan.md"), 3) },
-      { path: "other-repo:scripts/run.sh", label: "other-repo:scripts/run.sh", exists: true, href: vscodeHref(path.join(f.base, "other-repo", "scripts", "run.sh")) },
-      { path: "docs/gone.md", label: "docs/gone.md", exists: false }
+      {
+        index: 0,
+        path: "docs/plan.md",
+        lines: "3-9",
+        label: "docs/plan.md:3-9",
+        name: "plan.md",
+        kind: "document",
+        place: "repository",
+        project: "codelead",
+        folder: "docs",
+        where: "codelead · docs/",
+        exists: true,
+        href: vscodeHref(path.join(f.root, "docs", "plan.md"), 3)
+      },
+      {
+        index: 1,
+        path: "other-repo:scripts/run.sh",
+        label: "other-repo:scripts/run.sh",
+        name: "run.sh",
+        kind: "code",
+        place: "workspace",
+        project: "other-repo",
+        folder: "scripts",
+        where: "other-repo · scripts/",
+        exists: true,
+        href: vscodeHref(path.join(f.base, "other-repo", "scripts", "run.sh"))
+      },
+      { index: 2, path: "docs/gone.md", label: "docs/gone.md", name: "gone.md", kind: "document", place: "repository", project: "codelead", folder: "docs", where: "codelead · docs/", exists: false }
     ]);
     expect(body.mentions["docs/plan.md:3"]).toEqual({ path: path.join(f.root, "docs", "plan.md"), line: 3, kind: "path", href: vscodeHref(path.join(f.root, "docs", "plan.md"), 3) });
     expect(body.mentions["other-repo:scripts/run.sh"]?.path).toBe(path.join(f.base, "other-repo", "scripts", "run.sh"));

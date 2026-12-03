@@ -196,14 +196,111 @@ export interface RelationLine {
   archived?: boolean;
 }
 
+/** What an attachment is, for its icon and for what a host opens it with (the core's AttachmentKind). */
+export type AttachmentKindName = "document" | "image" | "code" | "folder" | "other";
+
+/** Where an attachment is: the repository, another repository of the workspace, a project the host knows, the home folder, or a copy in the board. */
+export type AttachmentPlaceName = "repository" | "workspace" | "project" | "home" | "board";
+
 export interface AttachmentLine {
+  /** Its place in the card's list of attachments, from 0: with `label`, how a host names it (PinboardHost). */
+  index?: number;
   path: string;
   lines?: string;
   /** `path:lines`, as the card says it. */
   label: string;
+  /** The file's name, the last part of its path. */
+  name?: string;
+  kind?: AttachmentKindName;
+  place?: AttachmentPlaceName;
+  /** The repository or project it is in. */
+  project?: string;
+  /** The folder it is in, inside the repository, the project or the home folder ("" at the top). */
+  folder?: string;
+  /** Where it is, in words: `my-app · docs`, `home folder · Documents`. */
+  where?: string;
   /** The editor link (`vscode://file/…:line`) when the file is on this machine. */
   href?: string;
   exists: boolean;
+}
+
+/** POST /api/attachments/check: paths a person gave (pasted, dropped, chosen), each checked as an attachment; nothing is written. */
+export interface AttachmentCheckInput {
+  /** Each a path of this machine (absolute, or `~/…`), or a path as a card keeps it (`docs/plan.md`, `api:src/x.ts`, `<home>/…`), with `:lines` or not. */
+  paths: string[];
+}
+
+/** One path checked as an attachment: the form a card would keep it in, and whether a file is there; or why it cannot be attached. */
+export interface AttachmentCheck {
+  given: string;
+  /** The path as a card would keep it as a link, when it can be linked. */
+  path?: string;
+  lines?: string;
+  name?: string;
+  kind?: AttachmentKindName;
+  place?: AttachmentPlaceName;
+  /** Where it is, in words (as AttachmentLine's). */
+  where?: string;
+  /** True when a file or a folder is there on this machine. */
+  exists: boolean;
+  /** Its size in bytes, when it is a file here. */
+  size?: number;
+  /** True when it can be copied into the board: a regular file here (not a folder, not a link). */
+  copyable?: boolean;
+  /** Why it cannot be linked (outside the workspace and the home folder), in words: a copy may still be made. */
+  linkRefused?: string;
+  /** Why it cannot be attached at all, in words; nothing else is said then. */
+  refused?: string;
+}
+
+export interface AttachmentCheckPayload {
+  results: AttachmentCheck[];
+  /** The limits of a copy into the board (the core's COPY_LIMITS), for the page to warn before it sends one. */
+  copyLimits: { warnBytes: number; maxBytes: number };
+}
+
+/** A copy into the board the page asks for (PUT /api/items/:id's `copyAttachments`): a file of this machine by its path, or a link of a card's to copy. */
+export interface AttachmentCopyInput {
+  path: string;
+  lines?: string;
+  /** The person confirmed a copy from the size that asks for it. */
+  large?: boolean;
+}
+
+/**
+ * An attachment as the page names it to its host: the card, and the attachment's label as the
+ * card says it (`docs/plan.md:3-9`), with its place in the list. Never a path of this machine: the
+ * host reads the card itself and finds the file.
+ */
+export interface AttachmentRef {
+  card: CardId;
+  attachment: string;
+  index?: number;
+}
+
+/** What a host did with an attachment: done, or not, with one line to say why (shown as it is). */
+export interface HostAnswer {
+  done: boolean;
+  words?: string;
+}
+
+/**
+ * The bridge a host may give the page, as `window.pinboardHost` (the one name the page looks for):
+ * a desktop app that knows the files of this computer. A web page cannot learn a dropped or
+ * chosen file's path by itself; with the bridge it can, and the host opens an attachment with the
+ * system's program for its kind. Without it (the page served by `pinboard serve` in a browser) the
+ * page types paths and links to the editor, as before. Every function is optional to the page: it
+ * uses each one only when it is there.
+ */
+export interface PinboardHost {
+  /** The system's file dialog (files only, several allowed): the absolute paths chosen, none on Cancel. */
+  pickFiles(): Promise<string[]>;
+  /** A dropped or pasted File's path on this machine, when it has one. */
+  pathOfFile(file: File): string | undefined;
+  /** Opens the attachment with the system's program for its kind (the host decides what it opens and what it only shows). */
+  openFile(ref: AttachmentRef): Promise<HostAnswer>;
+  /** Shows the attachment in the system's file manager. */
+  showInFolder(ref: AttachmentRef): Promise<HostAnswer>;
 }
 
 /** A path or an evidence record named in a card's text that is on this machine, keyed by the text that names it. */
@@ -297,6 +394,10 @@ export interface RefusalPayload {
   card?: CardId;
   /** The Ready check: each thing the card does not say yet. */
   missing?: ReadyGapInfo[];
+  /** A copy into the board (`refused: "attachment"`): the file's size, in bytes. */
+  size?: number;
+  /** A copy into the board: true when it waits on the person's confirmation of its size (sent again with `large`). */
+  confirm?: boolean;
 }
 
 /** The stream's first message, after any events it replays. */
@@ -325,6 +426,10 @@ export interface CardChangesInput {
   addRelations?: Array<{ kind: string; to: CardId }>;
   removeRelations?: Array<{ kind: string; to: CardId }>;
   addAttachments?: Array<{ path: string; lines?: string }>;
+  /** Attachments to take off, each by its path as the card keeps it and its lines (a copy in the board goes with it when no other card names it). */
+  removeAttachments?: Array<{ path: string; lines?: string }>;
+  /** Files to copy into the board, each attached as its copy. */
+  copyAttachments?: AttachmentCopyInput[];
   fields?: Record<string, unknown>;
 }
 

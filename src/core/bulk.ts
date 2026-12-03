@@ -39,6 +39,8 @@ export interface BulkInput {
   /** Per card id, the `updated` the writer read: a card that changed since is refused as stale. */
   expectUpdated?: Record<string, string>;
   rewriteHomePaths?: boolean;
+  /** A `set`'s attachments under the home folder, outside the workspace, linked as `<home>/<path>` (the core's `updateCard`). */
+  rewriteHomeAttachments?: boolean;
 }
 
 /** Where a card stood before the call: what an Undo puts back. */
@@ -186,7 +188,7 @@ export function bulkWrite(ctx: BoardContext, input: BulkInput): BulkCardResult[]
           break;
         }
         case "set":
-          write = updateCard(ctx, id, { as: input.as, changes: operation.changes, ...fresh, ...paths });
+          write = updateCard(ctx, id, { as: input.as, changes: operation.changes, ...fresh, ...paths, ...(input.rewriteHomeAttachments ? { rewriteHomeAttachments: true } : {}) });
           break;
       }
       results.push({ id: write.card.id, outcome: write.events.length > 0 ? "changed" : "unchanged", write, ...(before ? { before } : {}) });

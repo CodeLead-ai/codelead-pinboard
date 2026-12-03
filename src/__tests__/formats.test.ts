@@ -132,12 +132,16 @@ describe("the design's examples are the formats (golden files)", () => {
       "  `author`, `created`, `updated`; `relations`, `attachments`, `fields`, `status` when set; keep",
       "  every key you do not know), the description in markdown, then `## Thread`: each comment is a",
       "  line `### <participant> · <UTC time>` followed by its markdown.",
+      "- `attachments/NNNN/`: copies of files attached to card NNNN (`codelead board set <id> --attach",
+      "  <file> --copy`), committed with the board. Any other attachment is a link: `<path>` in the",
+      "  repository, `<repository>:<path>`, or `<home>/<path>` under the person's home folder.",
       "- `events.jsonl`: one JSON line per change, appended, never edited:",
       '  `{"at":"2026-10-03T00:52:10Z","by":"<you>","item":42,"kind":"comment.added","data":{"excerpt":"…"}}`',
       "  Kinds: item.created, item.updated, item.moved, item.archived, item.unarchived, comment.added,",
-      "  relation.added, relation.removed, tag.added, tag.removed, attachment.added, claim.taken,",
-      "  claim.renewed, claim.released, claim.expired, claim.ended, schedule.added, schedule.changed,",
-      "  schedule.paused, schedule.resumed, schedule.removed, schedule.ran, schedule.skipped.",
+      "  relation.added, relation.removed, tag.added, tag.removed, attachment.added,",
+      "  attachment.removed, claim.taken, claim.renewed, claim.released, claim.expired, claim.ended,",
+      "  schedule.added, schedule.changed, schedule.paused, schedule.resumed, schedule.removed,",
+      "  schedule.ran, schedule.skipped.",
       "- `cursors/<you>.json`: what you have seen (not in git): `seen`, the time of your last `--ack`;",
       "  `lines`, how many lines of events.jsonl you have read; `opened`, when you opened each card:",
       '  `{ "seen": "<time>", "lines": 17, "opened": { "42": "<time>" } }`.',
@@ -219,6 +223,18 @@ describe("the design's examples are the formats (golden files)", () => {
     expect(isPackageGuide(before, config)).toBe(true);
     expect(isPackageGuide(expected.join("\n"), config)).toBe(true);
     expect(isPackageGuide(`${expected.join("\n")}A line of the person's.\n`, config)).toBe(false);
+    // The guide as the package wrote it before copies in the board (no line on attachments/, no attachment.removed) is still its own.
+    const earlier = expected
+      .filter((line) => !line.includes("attachments/NNNN") && !line.includes("<file> --copy`") && !line.startsWith("  repository, `<repository>:<path>`"))
+      .join("\n")
+      .replace(
+        "tag.removed, attachment.added,\n  attachment.removed, claim.taken, claim.renewed, claim.released, claim.expired, claim.ended,\n  schedule.added, schedule.changed, schedule.paused, schedule.resumed, schedule.removed,\n  schedule.ran, schedule.skipped.",
+        "tag.removed, attachment.added, claim.taken,\n  claim.renewed, claim.released, claim.expired, claim.ended, schedule.added, schedule.changed,\n  schedule.paused, schedule.resumed, schedule.removed, schedule.ran, schedule.skipped."
+      );
+    expect(earlier).not.toContain("attachment.removed");
+    expect(earlier.split("\n")).toHaveLength(expected.length - 4);
+    expect(isPackageGuide(earlier, config)).toBe(true);
+    expect(isPackageGuide(earlier.split("\n").filter((line) => !otherName.includes(line)).join("\n"), config)).toBe(true);
 
     // With no program named, the package's own commands, `pinboard`; the other name is CodeLead's. Only these lines differ.
     const lines: Record<string, string> = {
@@ -228,10 +244,12 @@ describe("the design's examples are the formats (golden files)", () => {
       [otherName[1]!]: "name is not found, try the other.",
       "`events.jsonl` after your cursor (`codelead board check --as <you>`). Act on what others": "`events.jsonl` after your cursor (`pinboard check --as <you>`). Act on what others",
       "starts one (`/loop 30m codelead board check --as <you>`); without one, check at the start of the": "starts one (`/loop 30m pinboard check --as <you>`); without one, check at the start of the",
-      "gives it: `codelead board take --as <you>` gives you the next one you may work (yours, tagged": "gives it: `pinboard take --as <you>` gives you the next one you may work (yours, tagged"
+      "gives it: `codelead board take --as <you>` gives you the next one you may work (yours, tagged": "gives it: `pinboard take --as <you>` gives you the next one you may work (yours, tagged",
+      "- `attachments/NNNN/`: copies of files attached to card NNNN (`codelead board set <id> --attach": "- `attachments/NNNN/`: copies of files attached to card NNNN (`pinboard set <id> --attach <file>",
+      "  <file> --copy`), committed with the board. Any other attachment is a link: `<path>` in the": "  --copy`), committed with the board. Any other attachment is a link: `<path>` in the"
     };
     const own = expected.map((line) => lines[line] ?? line);
-    expect(own.filter((line, index) => line !== expected[index])).toHaveLength(7);
+    expect(own.filter((line, index) => line !== expected[index])).toHaveLength(9);
     expect(agentsGuide(config)).toBe(own.join("\n"));
     expect(agentsGuide(config, { command: "pinboard" })).toBe(own.join("\n"));
     expect(own.join("\n").match(/codelead board/g)).toHaveLength(1);

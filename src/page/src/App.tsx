@@ -687,7 +687,20 @@ export function App() {
   const actions: PanelActions = useMemo(
     () => ({
       update: (key: string, expectUpdated: string, changes: CardChangesInput) => perform(key, () => api.update(key, expectUpdated, changes)),
+      write: async (key: string, work: () => Promise<WritePayload>) => {
+        try {
+          applyWrite(await work());
+          return null;
+        } catch (error) {
+          if (error instanceof Refused) {
+            if (error.stale) await loadDetail(key, false);
+            return error;
+          }
+          return new Refused(0, "error", wordsOf(error));
+        }
+      },
       say: (words: string) => say(words, "refusal"),
+      tell: (words: string) => say(words),
       comment: async (key: string, body: string, expectUpdated: string, moveTo?: string) =>
         moveTo ? (await performMove(key, () => api.move(key, moveTo, expectUpdated, body))).words : perform(key, () => api.comment(key, body, expectUpdated)),
       move: async (key: string, to: string, expectUpdated: string) => {

@@ -1,4 +1,5 @@
 import type {
+  AttachmentCheckPayload,
   BatchInput,
   BatchPayload,
   BoardPayload,
@@ -28,7 +29,9 @@ export class Refused extends Error {
     public readonly code: string,
     message: string,
     /** The Ready check's refusal (`code` "ready"): each thing the card does not say yet. */
-    public readonly missing: NonNullable<RefusalPayload["missing"]> = []
+    public readonly missing: NonNullable<RefusalPayload["missing"]> = [],
+    /** A copy into the board (`code` "attachment"): the file's size, and whether it waits on the person's confirmation. */
+    public readonly copy: { size?: number; confirm?: boolean } = {}
   ) {
     super(message);
   }
@@ -38,13 +41,13 @@ export class Refused extends Error {
   }
 }
 
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, url: string, body?: unknown, raw?: Blob): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, {
       method,
-      headers: body !== undefined ? { "Content-Type": "application/json" } : {},
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+      headers: raw !== undefined ? { "Content-Type": "application/octet-stream" } : body !== undefined ? { "Content-Type": "application/json" } : {},
+      ...(raw !== undefined ? { body: raw } : body !== undefined ? { body: JSON.stringify(body) } : {})
     });
   } catch {
     throw new Refused(0, "offline", "The board's process does not answer. Is `codelead board serve` still running?");
@@ -58,7 +61,10 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
   }
   if (!response.ok) {
     const refusal = data as Partial<RefusalPayload> & { error?: string };
-    throw new Refused(response.status, refusal.refused ?? "error", refusal.message ?? refusal.error ?? `The process answered ${response.status}.`, Array.isArray(refusal.missing) ? refusal.missing : []);
+    throw new Refused(response.status, refusal.refused ?? "error", refusal.message ?? refusal.error ?? `The process answered ${response.status}.`, Array.isArray(refusal.missing) ? refusal.missing : [], {
+      ...(typeof refusal.size === "number" ? { size: refusal.size } : {}),
+      ...(refusal.confirm === true ? { confirm: true } : {})
+    });
   }
   return data as T;
 }
@@ -69,7 +75,16 @@ export const api = {
   board: (): Promise<BoardPayload> => call("GET", "api/board"),
   /** `open`: the person opened the card, so its notifications clear. */
   card: (id: CardId, open: boolean): Promise<CardDetail> => call("GET", `${item(id)}${open ? "?open=1" : ""}`),
-  update: (id: CardId, expectUpdated: string | undefined, changes: CardChangesInput): Promise<WritePayload> => call("PUT", item(id), { expectUpdated, changes }),
+  /** A change of a card; the files it attaches under the home folder are linked as `<home>/…` (the page asks for it: `rewriteHomeAttachments`). */
+  update: (id: CardId, expectUpdated: string | undefined, changes: CardChangesInput): Promise<WritePayload> =>
+    call("PUT", item(id), { expectUpdated, changes, ...(changes.addAttachments && changes.addAttachments.length > 0 ? { rewriteHomeAttachments: true } : {}) }),
+  /** Paths a person gave (pasted, dropped, chosen), each as a card would keep it, and whether a file is there; nothing is written. */
+  checkAttachments: (paths: string[]): Promise<AttachmentCheckPayload> => call("POST", "api/attachments/check", { paths }),
+  /** A copy into the board from a file's bytes (a dropped or chosen file, with no host to read it from its path). */
+  upload: (id: CardId, file: Blob, name: string, options: { lines?: string; large?: boolean; expectUpdated?: string } = {}): Promise<WritePayload> => {
+    const query = new URLSearchParams({ name, ...(options.lines ? { lines: options.lines } : {}), ...(options.large ? { large: "1" } : {}), ...(options.expectUpdated ? { expectUpdated: options.expectUpdated } : {}) });
+    return call("POST", `${item(id)}/attachments/upload?${query.toString()}`, undefined, file);
+  },
   create: (input: NewCardInput): Promise<WritePayload> => call("POST", "api/items", input),
   comment: (id: CardId, body: string, expectUpdated?: string): Promise<WritePayload> => call("POST", `${item(id)}/comments`, { body, expectUpdated }),
   /** `after`: where the card was dropped in the column, below that card or at the top (null); left out, the top. */

@@ -188,6 +188,8 @@ export class BoardStream {
       // The lock file, and the temporary files of atomic writes: nothing the page shows.
       if (base === LOCK_FILE || (base.startsWith(".") && base.endsWith(".tmp"))) return;
       if (relative.startsWith("imports/")) return;
+      // The board's copies of attached files: the card that names one changes with it, and is announced.
+      if (relative === "attachments" || relative.startsWith("attachments/")) return;
       // This machine's view preferences: the process that writes them tells the pages itself.
       if (relative === ".local" || relative.startsWith(".local/")) return;
     }

@@ -333,8 +333,8 @@ describe("AGENTS.md says it in one place, and a board without Ready reads as bef
       .replace(", or\n  when the person moved the card to Ready.", ".")
       .replace("Move a card into Pinned, Ready or Done", "Move a card into Pinned or Done")
       .replace(
-        "attachment.added, claim.taken,\n  claim.renewed, claim.released, claim.expired, claim.ended, schedule.added, schedule.changed,\n  schedule.paused, schedule.resumed, schedule.removed, schedule.ran, schedule.skipped.",
-        "attachment.added."
+        "attachment.removed, claim.taken, claim.renewed, claim.released, claim.expired, claim.ended,\n  schedule.added, schedule.changed, schedule.paused, schedule.resumed, schedule.removed,\n  schedule.ran, schedule.skipped.",
+        "attachment.removed."
       );
     expect(back).toBe(agentsGuide(without));
     expect(agentsGuide(without)).not.toMatch(/Ready/);

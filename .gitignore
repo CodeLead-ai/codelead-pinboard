@@ -3,3 +3,5 @@ node_modules/
 dist/
 *.tsbuildinfo
 .DS_Store
+# Screens and notes for a reviewer (PINBOARD_SCREENSHOTS=review npm test): looked at, never committed.
+review/

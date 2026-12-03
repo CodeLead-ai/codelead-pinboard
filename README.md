@@ -600,6 +600,67 @@ picked background are in [`docs/screenshots/themes`](docs/screenshots/themes).*
 
 ![Three cards picked: each shows a ticked box; the bar at the bottom offers Move to, Archive, Add tag, Remove tag, Set project and Clear.](docs/screenshots/themes/bulk-bar.png)
 
+### Attachments: links and copies
+
+A card can carry files. Each one is either a **link** or a **copy**.
+
+- **A link** points at the file where it is. The card never holds a path of your computer:
+  - a file in the repository is written as its path there: `docs/plan.md`;
+  - a file in another repository of the workspace as `<repository>:<path>`: `api:src/app.ts`;
+  - a file under your home folder, outside the workspace, as `<home>/<path>`: `<home>/Documents/brief.pdf`.
+    It opens on any computer whose home folder has that file; elsewhere the card says "not here".
+- **A copy** is a file the board copies into its own folder, `attachments/<card id>/` in the board
+  folder (`docs/codelead/board/attachments/0012/brief.pdf`). Git carries it with the board, so
+  everyone who has the project gets it.
+
+**On the page**, open a card. Its Attachments show one tile per file: what kind it is (a document,
+an image, code, a folder), its name, where it is ("my-app · docs/", "home folder · Documents/", "in
+the board"), its lines, and "not here" when the file is not on this computer. To attach:
+
+- **Type a path**, as before (`docs/plan.md:40-60`), or a file's full path.
+- **Paste**: with the card open and nothing being typed, paste a file's full path, one per line.
+  Pasted into a description or a comment, a path stays text; a small "Attach this file instead"
+  appears beside the field, and does nothing unless you click it.
+- **In the desktop app**, also **Choose files…**, drag files onto the card, or paste files copied in
+  the file manager. In a browser, a dropped or chosen file can only be copied (**Copy a file in…**):
+  a browser does not tell the page where a file is.
+
+A file in a project of the workspace is linked, with no question. A file from anywhere else asks:
+**Link to it** ("stays where it is; opens on this computer only") or **Copy it into the board**
+("travels with the project"). Your last answer is the next default; the first time it is Link. A
+link's tile has **Copy into the board**, which replaces the link with a copy in one step.
+
+**The rules of a copy** (it is committed to git, so they are strict):
+
+- at most **25 MB**; from **5 MB** the page shows the size and asks first (`--large` on the command);
+- a text file's content goes through the same guard as a card's text first: a secret, a path of
+  this computer or a private name refuses the copy, in the guard's words; a text file over 2 MB is
+  not copied (link to it). A binary file (an image, a PDF, an office document) is copied without a
+  look inside; its name passes the guard;
+- only a regular file: never a folder, never through a symbolic link; never over another file (a
+  name already there gets `-2`, `-3` before its extension); never outside the card's folder;
+- removing a copy from its card removes its file too, unless another card links to it; archiving a
+  card keeps its copies.
+
+A file outside your home folder and outside the workspace (a temporary folder, another disk) cannot
+be linked, since no other computer has it: copy it into the board, or move it first.
+
+**With the commands** (an agent's way):
+
+```sh
+pinboard set 12 --as claude --attach ~/Documents/brief.pdf     # a link: <home>/Documents/brief.pdf
+pinboard set 12 --as claude --attach /tmp/report.pdf --copy    # a copy in the board
+pinboard set 12 --as claude --detach docs/codelead/board/attachments/0012/report.pdf
+pinboard show 12                                               # each attachment with its file here
+```
+
+```
+attachments:
+  <home>/Documents/brief.pdf  /home/robin/Documents/brief.pdf
+  api:design/flow.png  not here
+  docs/codelead/board/attachments/0012/report.pdf  (copy in the board) /home/robin/my-app/docs/codelead/board/attachments/0012/report.pdf
+```
+
 ### Every day after
 
 ![The page with "Since you last looked" open: twelve changes on five cards, each with who did what and when.](docs/screenshots/whats-new.png)
@@ -712,6 +773,7 @@ A board is a folder, `docs/codelead/board` in the repository by default:
 | `items/<nnnn>-<slug>.md` | One card a file. |
 | `events.jsonl` | One JSON object a line, appended, never edited. |
 | `cursors/<participant>.json` | What a participant has seen. Per machine; git ignores it. |
+| `attachments/<nnnn>/<name>` | Optional. The copies of files attached to card `nnnn` ("Attachments: links and copies"), committed with the board. The card names each by its path in the repository. |
 | `schedules/<name>.json` | Optional. One schedule a file: its rule, its zone, its card, who made it, and the last time it was due that a run dealt with ("Scheduled cards"). One file each, so that two schedules made on two branches never touch the same file. Git carries them. |
 | `imports/` | Optional: the printed mapping of an import, kept for the record. The import itself marks each document it read in `board.json` (`imports`), so that it runs once. |
 | `.gitignore` | Keeps `cursors/`, the lock, `private-names.txt`, `.local/` and temporary files out of git. |
@@ -804,6 +866,8 @@ Fine. After packages 4 and 5.
   `definitionOfDone`, `mayTouch`, `limitMinutes`, `limitMoney` (`src/core/ready.ts`).
 - A path a card cites is a path in the repository, or `<repository>:<path>` for another
   repository of the workspace (the repository's parent folder, or `workspace` in `board.json`).
+  An attachment may also be `<home>/<path>`, a file under the home folder outside the workspace;
+  and a copy in the board is a path in the repository, inside the board's `attachments/`.
 
 ### `events.jsonl`
 
@@ -814,7 +878,8 @@ Fine. After packages 4 and 5.
 
 Kinds: `item.created`, `item.updated`, `item.moved`, `item.archived`, `item.unarchived`,
 `comment.added`, `relation.added`, `relation.removed`, `tag.added`, `tag.removed`,
-`attachment.added`, and those of a claim:
+`attachment.added` (with `copy: true` and its `size` for a copy in the board), `attachment.removed`,
+and those of a claim:
 
 | Kind | What happened | `data` |
 | --- | --- | --- |
@@ -884,7 +949,9 @@ read what you paste into a card, and say where a secret is kept rather than what
 
 A path under the repository or the workspace is not refused: it is rewritten as the card cites
 it, and the write's event lists each rewrite. `--rewrite-paths` writes a home-folder path as
-`<home>/…` instead of refusing it.
+`<home>/…` instead of refusing it. An attachment is a link to a file, so `--attach` (and the page)
+writes a file under the home folder as `<home>/<path>` without the flag; a path of this machine
+outside the home folder and the workspace is refused as a link (copy it into the board instead).
 
 ## The commands
 
@@ -896,14 +963,14 @@ gives the same commands under its own name (`codelead board …`).
 | `init` | Creates the board folder: `board.json`, `AGENTS.md`, `events.jsonl`, `.gitignore`, `items/`, `cursors/`. |
 | `check --as <you>` | What changed since your cursor: what is addressed to you first, then the decisions, then the rest. `--ack` moves the cursor to the end; `--since <time>` looks from a time. |
 | `list` | The cards by column. `--column`, `--tag`, `--type`, `--repo`, `--archived`. |
-| `show <id>` | One card: fields, relations both ways, attachments, description, thread. |
+| `show <id>` | One card: fields, relations both ways, attachments (each with its file on this machine, "not here", or "copy in the board"), description, thread. |
 | `new --as <you>` | Creates a card (`--type`, `--title`, `--body`, `--field`, …), or every card of a markdown file (`--batch`), all or none. `--dry-run` writes nothing. |
 | `reply <id> --as <you>` | Appends a comment (`--text` or `--file`). |
 | `move <id…> --to <column> --as <you>` | Moves a card, or several (they keep their order); an agent only into `agents.mayMoveTo`, and never out of Ready. Into Ready, only a card that says how to tell it is done, what it may touch and its limit. |
 | `take --as <agent>` | An agent asks the board for its card: the next Ready card it may work, moved to In progress and held for it, or none and why. `--lease <minutes>`. Exit 0 either way; `--json` says `given`. |
 | `renew <id> --as <agent>` | The agent that holds the card renews its claim, from now. `--lease <minutes>`. |
 | `release <id> --as <agent> --reason <text>` | The agent that holds the card gives it back to Ready, with the reason in its thread. |
-| `set <id…> --as <you>` | Changes the title (`--title`), the description (`--body`, `--body-file`), the type (`--type`), tags, relations, attachments (`--attach <path[:lines]>`), the status line, the colour, the fields of a card, or the same on several (a title or a description: one card only). |
+| `set <id…> --as <you>` | Changes the title (`--title`), the description (`--body`, `--body-file`), the type (`--type`), tags, relations, attachments (`--attach <path[:lines]>`, a full path of this machine too; `--copy` copies it into the board, `--large` confirms 5 MB or more; `--detach` takes one off), the status line, the colour, the fields of a card, or the same on several (a title or a description: one card only). |
 | `archive <id…> --as <person>` | Archives cards: they leave the board and stay in their files. A person only. |
 | `unarchive <id…> --as <person>` | Brings archived cards back to their columns. A person only. |
 | `validate` | Checks every file of the board. |
@@ -951,7 +1018,8 @@ Every refusal, by the code `--json` gives it:
 | `ready` | 1 | A card moved to Ready, or made there, that does not say how to tell it is done, what it may touch, or a limit in minutes or money; a change that would take one of these from a card in Ready; a limit that is not a number; a schedule whose card would not pass this check. |
 | `structure` | 1 | A line the card would read as its own structure (`## Thread`, a comment's heading). |
 | `secret` | 1 | The text holds a secret (a key or a token, a password, a private key). |
-| `machine-path` | 1 | The text holds a path of this machine outside the workspace. |
+| `machine-path` | 1 | The text holds a path of this machine outside the workspace; a link to a file outside the workspace and the home folder; a copy whose text holds a path of this machine. |
+| `attachment` | 1 | A copy into the board that is not made: no file there, a folder or a link (a symlink), more than 25 MB, 5 MB or more without `--large`, a text file of more than 2 MB (too large for the secret check). |
 | `private-name` | 1 | The text holds a name of `private-names.txt`. |
 | `stale` | 1 | The card changed since it was read (`--if-updated`), or while it was written; a schedule's file changed while it was written. |
 | `invalid` | 1 | A file of the board that cannot be read (a card, `board.json`, a cursor), or one id on two cards; a batch file that does not read, or two of its cards with one key. |
@@ -1022,6 +1090,41 @@ createCard(ctx, "claude", { type: "task", title: "Write the tests" });
 
 A refusal is thrown as a `BoardRefusal` (`isBoardRefusal(error)`), with a `code` and the
 refusal's words.
+
+### The page's bridge to a host: `window.pinboardHost`
+
+A web page cannot learn where a dropped or chosen file is. A host that shows the page and knows the
+files of the computer (a desktop app) may give the page one object, `window.pinboardHost` (the type
+is `PinboardHost`, exported with the server's contract), with these four functions:
+
+| Function | What the host does |
+| --- | --- |
+| `pickFiles(): Promise<string[]>` | Shows the system's file dialog (files only, several allowed) and answers the absolute paths chosen; none on Cancel. |
+| `pathOfFile(file: File): string \| undefined` | The path of a dropped or pasted `File` on this computer (Electron: `webUtils.getPathForFile` in a preload). |
+| `openFile(ref): Promise<{ done, words? }>` | Opens an attachment with the system's program for its kind. |
+| `showInFolder(ref): Promise<{ done, words? }>` | Shows an attachment in the system's file manager. |
+
+`ref` is `{ card, attachment, index }`: the card's id and the attachment's label as the card says it
+(`docs/plan.md:3-9`), with its place in the card's list. It is never a path: the host reads the card
+itself, finds the file, and decides what it opens (a host should open documents and images, and
+never run a program or a script). `words` is one line the page shows.
+
+The page uses each function only when it is there. Without the bridge (the page served by
+`pinboard serve` in a browser) the page types and pastes paths, links to the editor
+(`vscode://file/…`), and copies a dropped or chosen file into the board by upload.
+
+**Where the workspace's projects are.** `createBoardServer({ …, projects })` takes a function that
+answers the projects a host knows on this computer, `[{ name, folder }]`, read with each request. A
+card's `<project>:<path>` is then found in that folder when no folder of that name is in the workspace
+folder, and a file a person attaches from it is written `<project>:<path>`. Without it, the
+workspace folder alone, as before.
+
+The page's process also answers, for attachments, `POST /api/attachments/check` `{ paths }` (each
+path as a card would keep it, whether a file is there, and why not; writes nothing),
+`PUT /api/items/<id>` with `changes.removeAttachments` and `changes.copyAttachments`, and
+`rewriteHomeAttachments: true` (the page asks for a home-folder file to be linked as `<home>/…`),
+and `POST /api/items/<id>/attachments/upload?name=<file name>` with the file's bytes as
+`application/octet-stream` (a copy into the board, at most 25 MB).
 
 The page's rule for a decision that still waits on you is the core's too:
 `waitsForDecision(card, board)`, with `lastColumnOf(board)`. It takes a card as the core reads it

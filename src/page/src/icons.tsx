@@ -269,6 +269,52 @@ export const TagIcon = (props: IconProps) => (
   </Svg>
 );
 
+/** An attachment that is a document: a page with lines of text. */
+export const DocumentIcon = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M9.2 1.9H4.4a1 1 0 0 0-1 1v10.2a1 1 0 0 0 1 1h7.2a1 1 0 0 0 1-1V5.3Z" />
+    <path d="M9.2 1.9v3.4h3.4M5.6 8.2h4.8M5.6 10.6h3.4" />
+  </Svg>
+);
+
+/** An attachment that is an image: a frame with a hill and a sun. */
+export const ImageIcon = (props: IconProps) => (
+  <Svg {...props}>
+    <rect x="1.9" y="2.6" width="12.2" height="10.8" rx="1.4" />
+    <circle cx="5.6" cy="6.1" r="1.1" />
+    <path d="m2.4 12.4 3.9-3.6 2.4 2.1 2-1.7 3.1 2.8" />
+  </Svg>
+);
+
+/** An attachment that is code: angle brackets. */
+export const CodeIcon = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M5.4 4.4 1.9 8l3.5 3.6M10.6 4.4 14.1 8l-3.5 3.6M9.1 3 6.9 13" />
+  </Svg>
+);
+
+/** Attach: a paper clip. */
+export const ClipIcon = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M13.2 7.6 8 12.8a3.2 3.2 0 0 1-4.5-4.5l5.6-5.6a2.1 2.1 0 0 1 3 3L6.5 11.3a1 1 0 0 1-1.5-1.5l4.9-4.9" />
+  </Svg>
+);
+
+/** Show in the folder: a folder with an arrow out of it. */
+export const RevealIcon = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M1.8 12V4.2c0-.6.5-1.1 1.1-1.1h3.2l1.5 1.6h5.5c.6 0 1.1.5 1.1 1.1v1.6" />
+    <path d="M1.8 12c0 .6.5 1.1 1.1 1.1h4.6M10.2 13.6l3.6-3.6M10.8 10h3v3" />
+  </Svg>
+);
+
+/** Open a file with its program: a box with an arrow out of its corner. */
+export const OpenIcon = (props: IconProps) => (
+  <Svg {...props}>
+    <path d="M7 3H3.8a1 1 0 0 0-1 1v8.2a1 1 0 0 0 1 1H12a1 1 0 0 0 1-1V9M9.6 2.8h3.6v3.6M13.2 2.8 7.6 8.4" />
+  </Svg>
+);
+
 /** The CodeLead-AI mark (navy disc, the C in the blue to cyan gradient, the L in white), as the run report draws it. */
 export function BrandMark({ size = 26 }: { size?: number }) {
   return (

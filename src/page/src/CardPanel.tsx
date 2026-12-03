@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import type { BoardPayload, CardChangesInput, CardColor, CardDetail, EventItem } from "../../server/contract.js";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import type { BoardPayload, CardChangesInput, CardColor, CardDetail, EventItem, WritePayload } from "../../server/contract.js";
+import type { Refused } from "./api.js";
+import { AttachDialog, AttachmentAdder, AttachmentTiles, DropTarget, hostOf, PasteHint, useAttachments } from "./Attachments.js";
 import { DecidedEditor, EditableList, EditableText, GrowingText, PreviewModes, PreviewPane, SizePicker, TagEditor, usePreviewMode, type Decided } from "./Editors.js";
-import { ActivityIcon, ArchiveIcon, ChevronDown, ChevronLeft, CloseIcon, FileIcon, TypeChip } from "./icons.js";
+import { ActivityIcon, ArchiveIcon, ChevronDown, ChevronLeft, CloseIcon, TypeChip } from "./icons.js";
 import { Markdown } from "./Markdown.js";
 import { ago, claimLine, classes, clock, columnName, FIELD_LABELS, hasReadyFields, isAgent, LIST_FIELDS, MARKDOWN_FIELDS, participantName, plural, readyFieldNames, RELATION_WORDS, type ReadyRefusal } from "./model.js";
 import { ReadyCheck, ReadyFields } from "./Ready.js";
@@ -11,8 +13,12 @@ const ASK = "ask";
 
 export interface PanelActions {
   update: (id: string, expectUpdated: string, changes: CardChangesInput) => Promise<string | null>;
+  /** A write of the card's attachments (a link, a copy, an upload): applied to the page, or the refusal with its code (a copy's guard, its size). */
+  write: (id: string, work: () => Promise<WritePayload>) => Promise<Refused | null>;
   /** Shows a refusal of a one-click action (no editor around it to show it in). */
   say: (words: string) => void;
+  /** Says what happened when it is no refusal (a file shown in its folder rather than opened). */
+  tell: (words: string) => void;
   comment: (id: string, body: string, expectUpdated: string, moveTo?: string) => Promise<string | null>;
   move: (id: string, to: string, expectUpdated: string) => Promise<string | null>;
   archive: (id: string) => void;
@@ -83,6 +89,10 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
   const top = below === 0;
   const threadRef = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const aside = useRef<HTMLElement>(null);
+  // The host's bridge (a desktop app's), read once: its preload runs before the page.
+  const host = useMemo(() => hostOf(), []);
+  const attaching = useAttachments({ id, updated: detail?.card.updated, top, host, actions: { write: actions.write, say: actions.say, tell: actions.tell }, panel: aside });
 
   useEffect(() => {
     if (!toThread || !detail) return;
@@ -122,14 +132,19 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
 
   return (
     <aside
-      className={classes("panel", top && "panel-top")}
+      className={classes("panel", top && "panel-top", attaching.dragging && "panel-dragging")}
       style={{ ["--below" as string]: below }}
       aria-label={card ? `Card #${id}: ${card.title}` : `Card #${id}`}
       inert={!top}
       data-testid={top ? "panel" : "panel-below"}
       data-card={id}
+      ref={aside}
+      {...(card ? attaching.dropHandlers : {})}
     >
+      {attaching.dragging ? <DropTarget id={id} host={host} /> : null}
+      {top && card ? <AttachDialog attaching={attaching} /> : null}
       <div className="panel-scroll" ref={scroller} tabIndex={-1}>
+        {top ? <PasteHint attaching={attaching} scroller={scroller} /> : null}
         <div className="panel-bar">
           {crumbs.length > 1 ? (
             <nav className="crumbs" aria-label="The cards open on top of each other">
@@ -470,25 +485,21 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
               </Section>
 
               <Section title={`Attachments (${detail.attachments.length})`} testId="panel-attachments">
-                {detail.attachments.length === 0 ? <p className="empty-words">No attachments.</p> : null}
-                <ul className="attachments">
-                  {detail.attachments.map((attachment) => (
-                    <li key={attachment.label}>
-                      <FileIcon size={13} />
-                      {attachment.href ? (
-                        <a className="ref ref-path" href={attachment.href} title="Open in the editor">
-                          {attachment.label}
-                        </a>
-                      ) : (
-                        <span className="plain-path" title={attachment.exists ? "A folder" : "Not on this machine"}>
-                          {attachment.label}
-                          {attachment.exists ? null : <span className="muted"> · not here</span>}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                <AttachmentAdder onAdd={(path, lines) => actions.update(id, card.updated, { addAttachments: [{ path, ...(lines ? { lines } : {}) }] })} />
+                <AttachmentTiles
+                  cardId={id}
+                  attachments={detail.attachments}
+                  host={host}
+                  onRemove={(attachment) => void act({ removeAttachments: [{ path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}) }] })}
+                  onCopy={(attachment) => void attaching.copyLink(attachment)}
+                  say={actions.say}
+                  tell={actions.tell}
+                />
+                <AttachmentAdder
+                  host={host}
+                  onTyped={(path, lines) => actions.update(id, card.updated, { addAttachments: [{ path, ...(lines ? { lines } : {}) }] })}
+                  onPaths={attaching.attachPaths}
+                  onFiles={attaching.attachFiles}
+                />
               </Section>
             </div>
 
@@ -795,54 +806,6 @@ function RelationAdder({ board, id, kinds, onAdd }: { board: BoardPayload; id: s
       </datalist>
       <button type="submit" className="secondary small">
         Relate
-      </button>
-      {error ? (
-        <p className="refusal" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </form>
-  );
-}
-
-function AttachmentAdder({ onAdd }: { onAdd: (path: string, lines?: string) => Promise<string | null> }) {
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const submit = async (event: FormEvent): Promise<void> => {
-    event.preventDefault();
-    const value = text.trim();
-    if (value === "") return;
-    const lined = /^(.*?):(\d+(?:-\d+)?)$/.exec(value);
-    const refused = await onAdd(lined ? lined[1]! : value, lined ? lined[2] : undefined);
-    setError(refused);
-    if (!refused) {
-      setText("");
-      setOpen(false);
-    }
-  };
-  if (!open) {
-    return (
-      <button type="button" className="text-button add-line" onClick={() => setOpen(true)}>
-        + Attach a file
-      </button>
-    );
-  }
-  return (
-    <form
-      className="adder"
-      onSubmit={submit}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-        }
-      }}
-    >
-      <input className="field-input" value={text} onChange={(event) => setText(event.target.value)} placeholder="docs/plan.md:40-60, or repository:path" autoFocus aria-label="The file to attach" />
-      <button type="submit" className="secondary small">
-        Attach
       </button>
       {error ? (
         <p className="refusal" role="alert">

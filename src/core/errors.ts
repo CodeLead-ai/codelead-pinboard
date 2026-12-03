@@ -41,6 +41,9 @@ export const REFUSAL_CODES = [
   "claim",
   // A schedule (schedules.ts): a name the board has a schedule of already, a name that is no schedule's word.
   "schedule",
+  // A copy into the board not made (attachments.ts): not a regular file (a folder, a link), no file there, larger than the
+  // limit, from the size that asks for a confirmation without it, a text too large for the guard to read.
+  "attachment",
   "usage"
 ] as const;
 

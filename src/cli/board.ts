@@ -5,8 +5,11 @@ import { Command } from "commander";
 import {
   addComment,
   archiveCard,
+  attachmentWhere,
   boardContext,
   bulkWrite,
+  viewAttachment,
+  workspaceOf,
   DEFAULT_CHECK_MINUTES,
   boardLocation,
   checkBoard,
@@ -184,8 +187,17 @@ export interface BoardSetOptions extends Common, PathOptions {
   bodyFile?: string;
   /** The card's new type, one of the board's (the card keeps the fields of its old type). */
   type?: string;
-  /** `path` or `path:lines` (`docs/plan.md:40-60`, `<repository>:<path>`): an attachment to add. */
+  /**
+   * `path` or `path:lines` (`docs/plan.md:40-60`, `<repository>:<path>`, or an absolute path of this
+   * machine in the workspace or under the home folder, written `<home>/…`): an attachment to add.
+   */
   attach?: string[];
+  /** `path` or `path:lines`, as the card keeps it: an attachment to take off. */
+  detach?: string[];
+  /** Each --attach is copied into the board (`attachments/<id>/`) and attached as its copy. */
+  copy?: boolean;
+  /** Confirms a copy from the size that asks for it (COPY_LIMITS.warnBytes). */
+  large?: boolean;
   tag?: string[];
   untag?: string[];
   relate?: string[];
@@ -352,9 +364,9 @@ function cardIdOf(text: string): CardId {
 }
 
 /** `path` or `path:lines`, as `--attach docs/plan.md:40-60` writes an attachment (the page's "Attach a file" reads it the same way). */
-function attachmentOf(text: string): Attachment {
+function attachmentOf(text: string, option = "--attach"): Attachment {
   const value = text.trim();
-  if (value === "") throw new UsageError("--attach needs a file: docs/plan.md, docs/plan.md:40-60 or <repository>:<path>.");
+  if (value === "") throw new UsageError(`${option} needs a file: docs/plan.md, docs/plan.md:40-60 or <repository>:<path>.`);
   const lined = /^(.*?):(\d+(?:-\d+)?)$/.exec(value);
   return lined ? { path: lined[1]!, lines: lined[2]! } : { path: value };
 }
@@ -697,8 +709,23 @@ export async function runBoardShow(id: string, options: BoardShowOptions, depend
     const view = readBoard(ctx);
     const relations = relationsOf(view.cards, card.id);
     if (options.as) markOpened(ctx, options.as, card.id);
+    // Each attachment with its place on this computer, so that an agent can open it: the file's path here, or "not here".
+    const places = { root: ctx.root, workspace: workspaceOf(ctx.root, view.config), home: ctx.home, board: ctx.dir };
+    const attachments = card.attachments.map((attachment) => {
+      const seen = viewAttachment(places, attachment);
+      return {
+        path: attachment.path,
+        ...(attachment.lines ? { lines: attachment.lines } : {}),
+        label: seen.label,
+        kind: seen.kind,
+        where: attachmentWhere(seen),
+        exists: seen.exists,
+        ...(seen.place === "board" ? { copy: true } : {}),
+        ...(seen.absolute ? { file: seen.absolute } : {})
+      };
+    });
     if (options.json) {
-      output(JSON.stringify({ card, relations, problems }, null, 2));
+      output(JSON.stringify({ card, relations, problems, attachments }, null, 2));
       return 0;
     }
     const titleOf = (target: CardId): string => {
@@ -717,9 +744,9 @@ export async function runBoardShow(id: string, options: BoardShowOptions, depend
       lines.push("relations:");
       for (const relation of relations) lines.push(`  ${relation.kind} #${String(relation.to)} ${titleOf(relation.to)}${String(relation.statedBy) !== String(card.id) ? `  (stated by #${String(relation.statedBy)})` : ""}`);
     }
-    if (card.attachments.length > 0) {
+    if (attachments.length > 0) {
       lines.push("attachments:");
-      for (const attachment of card.attachments) lines.push(`  ${attachment.path}${attachment.lines ? `:${attachment.lines}` : ""}`);
+      for (const attachment of attachments) lines.push(`  ${attachment.label}  ${attachment.copy ? "(copy in the board) " : ""}${attachment.file ?? "not here"}`);
     }
     const fieldNames = Object.keys(card.fields);
     if (fieldNames.length > 0) {
@@ -1006,22 +1033,38 @@ export async function runBoardSet(id: string | string[], options: BoardSetOption
       ...(options.untag ? { removeTags: options.untag } : {}),
       ...(options.relate ? { addRelations: options.relate.map(relationOf) } : {}),
       ...(options.unrelate ? { removeRelations: options.unrelate.map(relationOf) } : {}),
-      ...(options.attach ? { addAttachments: options.attach.map(attachmentOf) } : {}),
+      ...(options.attach && !options.copy ? { addAttachments: options.attach.map((text) => attachmentOf(text)) } : {}),
+      // --copy: each --attach is copied into the board; a path that is a file here from where the command runs is read from there.
+      ...(options.attach && options.copy
+        ? {
+            copyAttachments: options.attach.map((text) => {
+              const given = attachmentOf(text);
+              const here = path.resolve(dependencies.cwd?.() ?? process.cwd(), given.path);
+              const source = !path.isAbsolute(given.path) && !given.path.startsWith("~") && fs.existsSync(here) ? here : given.path;
+              return { path: source, ...(given.lines ? { lines: given.lines } : {}), ...(options.large ? { large: true } : {}) };
+            })
+          }
+        : {}),
+      ...(options.detach ? { removeAttachments: options.detach.map((text) => attachmentOf(text, "--detach")) } : {}),
       ...(options.status !== undefined ? { status: options.status } : {}),
       ...(options.color !== undefined ? { color: options.color } : {}),
       ...(Object.keys(fields).length > 0 ? { fields } : {})
     };
+    if ((options.copy || options.large) && !options.attach) throw new UsageError(`${options.copy ? "--copy" : "--large"} goes with --attach: the file to copy into the board.`);
+    if (options.copy && ids.length > 1) throw new UsageError("--copy copies a file into one card's folder of copies; give it with one id, not several.");
     if (Object.keys(changes).length === 0) {
-      throw new UsageError("set needs something to change: --title, --body, --body-file, --type, --tag, --untag, --relate, --unrelate, --attach, --status, --color, --field or --unset-field.");
+      throw new UsageError("set needs something to change: --title, --body, --body-file, --type, --tag, --untag, --relate, --unrelate, --attach, --detach, --status, --color, --field or --unset-field.");
     }
+    // --attach takes a file of this machine under the home folder as its link, <home>/…, with no --rewrite-paths: an attachment is a link to a file.
+    const attachHome = options.attach ? { rewriteHomeAttachments: true } : {};
     if (ids.length > 1) {
-      const results = bulkWrite(ctx, { as, operation: { kind: "set", changes }, ids, ...homePaths(options) });
+      const results = bulkWrite(ctx, { as, operation: { kind: "set", changes }, ids, ...homePaths(options), ...attachHome });
       return bulkSummary(results, options.json, "Changed", (result) => {
         const said = result.write!.events.map((event) => describeEvent(event));
         return said.length > 0 ? said.join("; ") : "nothing to change; nothing was written";
       }, output);
     }
-    const result = updateCard(ctx, ids[0]!, { as, changes, ...(options.ifUpdated ? { expectUpdated: options.ifUpdated } : {}), ...homePaths(options) });
+    const result = updateCard(ctx, ids[0]!, { as, changes, ...(options.ifUpdated ? { expectUpdated: options.ifUpdated } : {}), ...homePaths(options), ...attachHome });
     const said = result.events.map((event) => describeEvent(event));
     output(writeSummary(result, options.json, said.length > 0 ? `#${String(result.card.id)}: ${said.join("; ")}.` : `Nothing to change on #${String(result.card.id)}; nothing was written.`));
     return 0;
@@ -1608,7 +1651,14 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .option("--untag <tag>", "remove a tag (repeatable)", collect)
       .option("--relate <kind:id>", "add a relation, as related:12 (repeatable)", collect)
       .option("--unrelate <kind:id>", "remove a relation (repeatable)", collect)
-      .option("--attach <path[:lines]>", "attach a file, as docs/plan.md:40-60 or <repository>:<path> (repeatable)", collect)
+      .option(
+        "--attach <path[:lines]>",
+        "attach a file, as docs/plan.md:40-60, <repository>:<path>, or its absolute path in the workspace or under the home folder (written <home>/…) (repeatable)",
+        collect
+      )
+      .option("--detach <path[:lines]>", "take an attachment off, named as the card keeps it (repeatable); a copy in the board goes with it", collect)
+      .option("--copy", "copy each --attach into the board (attachments/<id>/, committed with the board) instead of linking to it: at most 25 MB, a text file's content checked for secrets first")
+      .option("--large", "confirm a copy of 5 MB or more")
       .option("--status <text>", "the one-line status beside the column (an empty text removes it)")
       .option("--color <hex|none>", "the person's colour mark: b33f40 red, ed944d orange, edd94c yellow, 48a14d green, 6577b3 blue (quote it when you write the #), or none")
       .option(

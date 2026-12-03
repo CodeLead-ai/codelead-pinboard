@@ -6,6 +6,26 @@
  */
 export { agentsGuide, isPackageGuide, readySection, type GuideOptions } from "./agents.js";
 export {
+  ATTACHMENTS_FOLDER,
+  attachmentForm,
+  attachmentKind,
+  attachmentWhere,
+  copiesFolderOf,
+  COPY_LIMITS,
+  HOME_PLACEHOLDER,
+  isCopyPath,
+  isMachinePath,
+  resolveAttachment,
+  sizeWords,
+  viewAttachment,
+  type AttachmentCopy,
+  type AttachmentKind,
+  type AttachmentPlace,
+  type AttachmentPlaces,
+  type AttachmentView,
+  type ResolvedAttachment
+} from "./attachments.js";
+export {
   agentColumns,
   boardConfigPath,
   boardConfigProblems,

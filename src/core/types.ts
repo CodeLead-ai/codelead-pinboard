@@ -86,7 +86,11 @@ export interface Relation {
 }
 
 export interface Attachment {
-  /** A path in the repository, or `<repository>:<path>` for another repository of the workspace. */
+  /**
+   * A path in the repository, `<repository>:<path>` for another repository of the workspace (or a
+   * project a host knows), or `<home>/<path>` for a file under the home folder outside the workspace
+   * (attachments.ts).
+   */
   path: string;
   lines?: string;
   [key: string]: YamlValue | undefined;
@@ -223,6 +227,7 @@ export const EVENT_KINDS = [
   "tag.added",
   "tag.removed",
   "attachment.added",
+  "attachment.removed",
   // A claim (dispatch.ts): the board gave the card to an agent from Ready; the agent renewed it; gave it back to Ready; it ran
   // out and the card went back to Ready; it ended (handed to For review, or the person moved or archived the card).
   "claim.taken",

@@ -38,8 +38,16 @@ export function agentsGuide(config: BoardConfig, options: GuideOptions = {}): st
  */
 export function isPackageGuide(text: string, config: BoardConfig, options: GuideOptions = {}): boolean {
   const commands = [...new Set([options.command ?? PACKAGE_COMMAND, PACKAGE_COMMAND, CODELEAD_COMMAND])];
-  return commands.some((command) => text === guideText(config, command, true)) || text === guideText(config, CODELEAD_COMMAND, false);
+  return EDITIONS.some((edition) => commands.some((command) => text === guideText(config, command, true, edition)) || text === guideText(config, CODELEAD_COMMAND, false, edition));
 }
+
+/**
+ * The editions of the guide this package has written: now, and before attachments could be copies
+ * in the board and be taken off (no line on `attachments/`, no `attachment.removed` among the
+ * kinds). A guide of an earlier edition is still the package's own, and is written again as now.
+ */
+type Edition = "now" | "before-attachments";
+const EDITIONS: readonly Edition[] = ["now", "before-attachments"];
 
 /** The program's name in a sentence, for the words a person types for its commands. */
 function programOf(command: string): string {
@@ -49,7 +57,13 @@ function programOf(command: string): string {
 }
 
 /** The guide, its commands written as `command`; `otherName`: with the sentence on the other name (the text since it has one). */
-function guideText(config: BoardConfig, command: string, otherName: boolean): string {
+function guideText(config: BoardConfig, command: string, otherName: boolean, edition: Edition = "now"): string {
+  const kinds = edition === "now" ? EVENT_KINDS : EVENT_KINDS.filter((kind) => kind !== "attachment.removed");
+  // Copies in the board (attachments.ts): the folder, and how a card names a file it links to.
+  const copies =
+    edition === "now"
+      ? `\n- \`attachments/NNNN/\`: copies of files attached to card NNNN (\`${command} set <id> --attach <file> --copy\`), committed with the board. Any other attachment is a link: \`<path>\` in the repository, \`<repository>:<path>\`, or \`<home>/<path>\` under the person's home folder.`
+      : "";
   const moveTo = agentColumns(config).map((column) => (column.id === "in-progress" ? `${column.name} (only when the person asked for the work in the session)` : column.name));
   // That condition is a convention: no command can see what the person asked in a session.
   const working = agentColumns(config).find((column) => column.id === "in-progress")?.name;
@@ -87,10 +101,10 @@ checks below, when ${programOf(command)} is installed (\`${command} --help\`).${
 - \`items/NNNN-<slug>.md\`: one card. YAML front matter (\`id\`, \`type\`, \`title\`, \`column\`, \`tags\`,
   \`author\`, \`created\`, \`updated\`; \`relations\`, \`attachments\`, \`fields\`, \`status\` when set; keep
   every key you do not know), the description in markdown, then \`## Thread\`: each comment is a
-  line \`### <participant> · <UTC time>\` followed by its markdown.
+  line \`### <participant> · <UTC time>\` followed by its markdown.${copies}
 - \`events.jsonl\`: one JSON line per change, appended, never edited:
   \`{"at":"2026-10-03T00:52:10Z","by":"<you>","item":42,"kind":"comment.added","data":{"excerpt":"…"}}\`
-  Kinds: ${EVENT_KINDS.filter((kind) => ready !== undefined || (!kind.startsWith("claim.") && !kind.startsWith("schedule."))).join(", ")}.
+  Kinds: ${kinds.filter((kind) => ready !== undefined || (!kind.startsWith("claim.") && !kind.startsWith("schedule."))).join(", ")}.
 - \`cursors/<you>.json\`: what you have seen (not in git): \`seen\`, the time of your last \`--ack\`;
   \`lines\`, how many lines of events.jsonl you have read; \`opened\`, when you opened each card:
   \`{ "seen": "<time>", "lines": 17, "opened": { "42": "<time>" } }\`.

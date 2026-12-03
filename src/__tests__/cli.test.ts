@@ -94,7 +94,8 @@ describe("codelead board, command by command, through each command's function", 
     // ... and the dispatcher (take, the claim, renew, release, the claim's event kinds): seven more.
     // ... and scheduled cards (they come into Ready like any other; an agent never makes a schedule; their event kinds): three more.
     // ... and the same commands under another program's name (`pinboard`, `codelead board`): two more.
-    expect(guide.split("\n").length).toBeLessThanOrEqual(94);
+    // ... and attachments: the board's folder of copies and the forms of a link (three), the kind attachment.removed (one).
+    expect(guide.split("\n").length).toBeLessThanOrEqual(98);
     expect(fs.readFileSync(path.join(term.dir, ".gitignore"), "utf8")).toBe("cursors/\n.board.lock\nprivate-names.txt\n.*.tmp\n.local/\n");
     expect(await runBoardInit({}, term.deps)).toBe(1);
     expect(term.said()).toBe(`A board is already at ${term.dir} (board.json is there); nothing was written.`);
@@ -193,7 +194,7 @@ describe("codelead board, command by command, through each command's function", 
     expect(await runBoardSet("1", { as: "claude", tag: ["by:robin"] }, term.deps)).toBe(0);
     expect(term.said()).toBe("Nothing to change on #1; nothing was written.");
     expect(await runBoardSet("1", { as: "claude" }, term.deps)).toBe(2);
-    expect(term.said()).toBe("set needs something to change: --title, --body, --body-file, --type, --tag, --untag, --relate, --unrelate, --attach, --status, --color, --field or --unset-field.");
+    expect(term.said()).toBe("set needs something to change: --title, --body, --body-file, --type, --tag, --untag, --relate, --unrelate, --attach, --detach, --status, --color, --field or --unset-field.");
     expect(await runBoardSet("1", { as: "claude", relate: ["blocks"] }, term.deps)).toBe(2);
     expect(term.said()).toBe('"blocks" is not a relation; write <kind>:<card id>, for example child-of:7.');
 

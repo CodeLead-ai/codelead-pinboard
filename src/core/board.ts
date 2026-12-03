@@ -3,6 +3,22 @@ import os from "node:os";
 import path from "node:path";
 import { agentsGuide, isPackageGuide, readySection, type GuideOptions } from "./agents.js";
 import {
+  ATTACHMENTS_FOLDER,
+  attachmentForm,
+  copiesFolderOf,
+  copyName,
+  COPY_LIMITS,
+  freeCopyName,
+  isBinaryContent,
+  isCopyPath,
+  isMachinePath,
+  readCopySource,
+  resolveAttachment,
+  sizeWords,
+  type AttachmentCopy
+} from "./attachments.js";
+import { expandHomeRelative } from "./paths.js";
+import {
   agentColumns,
   boardConfigPath,
   boardConfigProblems,
@@ -22,7 +38,7 @@ import { cursorProblems, readCursor, writeCursor, type CursorFile } from "./curs
 import { BoardRefusal } from "./errors.js";
 import { addressedTo, appendEvents, decisionOf, eventsPath, excerpt, readEvents, type ReadEvent } from "./events.js";
 import { LOCK_FILE, withBoardLock, writeFileAtomic } from "./files.js";
-import { findUnsafe, PRIVATE_NAMES_FILE, readPrivateNames, refuseUnsafe, rewritePaths, type GuardScope } from "./guard.js";
+import { findUnsafe, PRIVATE_NAMES_FILE, readPrivateNames, refuseUnsafe, rewritePaths, unsafeWords, type GuardScope } from "./guard.js";
 import type { SanitizerFactory } from "./sanitize.js";
 import { checkedAsk, checkedDecided, decisionProblems, readDecision, requireCardColor, type DecisionWriter } from "./marks.js";
 import { mentionsIn } from "./mentions.js";
@@ -187,6 +203,124 @@ function cited(writing: PathWriting, text: string, into: string[]): string {
   const { text: written, rewritten } = rewritePaths(writing.scope, text, { home: writing.home });
   for (const entry of rewritten) if (!into.includes(entry)) into.push(entry);
   return written;
+}
+
+/** The refusal of an attachment that is a path of this machine outside the workspace and the home folder (`/tmp/x`, another disk). */
+const OUTSIDE_WORDS =
+  "Refused: an attachment's path is a path of this machine outside the workspace and the home folder; nothing was written. A card links only to a file in a project of the workspace or under the home folder, which another computer can have too: copy it into the board instead (--copy), or move it there first.";
+
+/**
+ * An attachment's path as a card keeps it (attachments.ts). A path of this machine (absolute, or
+ * `~/…` naming something in the home folder) is written in its form: its path in the repository,
+ * `<repository>:<path>` in the workspace, and, when the writer asked for it (`homeAttachments`, or
+ * `--rewrite-paths` for every text), `<home>/<path>` under the home folder; each rewrite is added to
+ * `into`. Under the home folder without the ask, it is left as it is, for the guard to refuse in its
+ * words. Anywhere else on this machine it is refused. Any other text is cited as every text is.
+ */
+function citedAttachment(writing: PathWriting, homeAttachments: boolean, given: string, into: string[]): string {
+  const text = oneLine(given, "an attachment's path");
+  const { scope } = writing;
+  if (!isMachinePath(text, scope.home)) return cited(writing, text, into);
+  const form = attachmentForm({ root: scope.root, workspace: scope.workspace ?? workspaceOf(scope.root), home: scope.home }, text);
+  if (form === undefined) throw new BoardRefusal("machine-path", OUTSIDE_WORDS);
+  if (form.place === "home" && !writing.home && !homeAttachments) return text;
+  if (!into.includes(form.path)) into.push(form.path);
+  return form.path;
+}
+
+/** The words of a guard's refusal of a file's text, for a copy: the guard's own, and that a link is the way out. */
+function copyGuardWords(kind: "secret" | "machine-path" | "private-name", name: string): string {
+  if (kind === "machine-path") {
+    return `Refused: the text of ${name} holds a path of this machine (in the repository or under the home folder), and a copy goes into git with the board; nothing was written. Link to the file instead.`;
+  }
+  return `${unsafeWords(kind, `the text of ${name}`)} A copy goes into git with the board: link to the file rather than copy it.`;
+}
+
+/**
+ * One copy into the board, checked and made ready, nothing written yet (attachments.ts): the source
+ * read without following a link (a regular file only, never a folder), its size within COPY_LIMITS
+ * (from `warnBytes` only when the writer confirmed it: refused with `details.confirm` otherwise, for the
+ * page to ask), a text file's content passed through the guard, and a free name in the card's folder
+ * of copies. The attachment is its path in the repository; `taken` holds the names this write gives.
+ */
+function preparedCopy(
+  ctx: BoardContext,
+  writing: PathWriting,
+  cardId: CardId,
+  request: AttachmentCopy,
+  names: string[],
+  taken: Set<string>
+): { attachment: Attachment; write: { file: string; folder: string; bytes: Uint8Array }; size: number } {
+  const { scope } = writing;
+  const places = { root: scope.root, workspace: scope.workspace ?? workspaceOf(scope.root), home: scope.home, board: ctx.dir };
+  let bytes: Uint8Array;
+  let name: string;
+  if ("bytes" in request) {
+    name = path.posix.basename(oneLine(request.name, "the file's name").replace(/\\/g, "/"));
+    bytes = request.bytes;
+  } else {
+    const given = oneLine(request.path, "the file to copy");
+    let absolute: string | undefined;
+    if (isMachinePath(given, scope.home)) absolute = path.resolve(expandHomeRelative(given, scope.home));
+    else {
+      if (isCopyPath(places, given)) throw new BoardRefusal("attachment", "Refused: that file is a copy in the board already; nothing was written.");
+      absolute = resolveAttachment(places, given)?.absolute;
+    }
+    const read = absolute !== undefined ? readCopySource(absolute) : ({ problem: "missing" } as const);
+    const shown = path.posix.basename(given.replace(/\\/g, "/")) || "the file";
+    if ("problem" in read) {
+      switch (read.problem) {
+        case "missing":
+          throw new BoardRefusal("attachment", `Refused: there is no file to copy at ${isMachinePath(given, scope.home) ? `that path (${shown})` : given}; nothing was written.`);
+        case "link":
+          throw new BoardRefusal("attachment", `Refused: ${shown} is a link to another file, and the board copies only a regular file (it follows no link); nothing was written. Link to it instead, or copy the file it points at.`);
+        case "folder":
+          throw new BoardRefusal("attachment", `Refused: ${shown} is a folder, and the board copies files, not folders; nothing was written. Link to the folder instead.`);
+        case "not-a-file":
+          throw new BoardRefusal("attachment", `Refused: ${shown} is not a regular file; nothing was written.`);
+        case "too-large":
+          throw new BoardRefusal(
+            "attachment",
+            `Refused: ${shown} is ${sizeWords(read.size ?? 0)}, and a copy into the board is at most ${sizeWords(COPY_LIMITS.maxBytes)} (it goes into git with the board); nothing was written. Link to it instead.`,
+            { size: read.size ?? 0, limit: COPY_LIMITS.maxBytes }
+          );
+      }
+    }
+    bytes = read.bytes;
+    name = read.name;
+  }
+  if (bytes.length > COPY_LIMITS.maxBytes) {
+    throw new BoardRefusal(
+      "attachment",
+      `Refused: ${name} is ${sizeWords(bytes.length)}, and a copy into the board is at most ${sizeWords(COPY_LIMITS.maxBytes)} (it goes into git with the board); nothing was written. Link to it instead.`,
+      { size: bytes.length, limit: COPY_LIMITS.maxBytes }
+    );
+  }
+  if (bytes.length >= COPY_LIMITS.warnBytes && request.large !== true) {
+    throw new BoardRefusal(
+      "attachment",
+      `Refused: ${name} is ${sizeWords(bytes.length)}; a copy from ${sizeWords(COPY_LIMITS.warnBytes)} makes the repository heavier for everyone who has it. Confirm the copy (the page asks; the command takes --large), or link to it instead. Nothing was written.`,
+      { size: bytes.length, confirm: true, name }
+    );
+  }
+  if (!isBinaryContent(name, bytes)) {
+    if (bytes.length > COPY_LIMITS.textCheckBytes) {
+      throw new BoardRefusal(
+        "attachment",
+        `Refused: ${name} is a text file of ${sizeWords(bytes.length)}; the board reads a text file for secrets before it copies it, up to ${sizeWords(COPY_LIMITS.textCheckBytes)}. Nothing was written. Link to it instead.`,
+        { size: bytes.length }
+      );
+    }
+    const found = findUnsafe(scope, Buffer.from(bytes).toString("utf8"), names);
+    if (found) throw new BoardRefusal(found, copyGuardWords(found, name));
+  }
+  const folder = copiesFolderOf(ctx.dir, cardId);
+  const fileName = freeCopyName(folder, copyName(name), taken);
+  taken.add(fileName.toLowerCase());
+  const file = path.join(folder, fileName);
+  const stored = path.relative(path.resolve(scope.root), file).split(path.sep).join("/");
+  if (stored.startsWith("..") || path.isAbsolute(stored)) throw new BoardRefusal("attachment", "Refused: the board folder is not inside its repository, so a copy in it has no path a card can cite; nothing was written.");
+  return { attachment: { path: stored, ...(request.lines !== undefined && request.lines.trim() !== "" ? { lines: request.lines.trim() } : {}) }, write: { file, folder, bytes }, size: bytes.length };
 }
 
 /** The rewrites of a write, as its event carries them (`data.rewritten`): nothing to add when there were none. */
@@ -597,6 +731,13 @@ export interface Change {
   next?: CardData;
   comment?: Comment;
   events: BoardEvent[];
+  /**
+   * Files of the board's folder of copies the change writes and removes with the card (attachments.ts):
+   * each copy is written new (never over a file) before the card, and taken back when the card cannot
+   * be written; a removed copy goes once the card and its events are written, and its card's folder
+   * with it when nothing is left in it.
+   */
+  files?: { write: Array<{ file: string; folder: string; bytes: Uint8Array }>; remove: string[] };
 }
 
 /** A card file of the board that can be written: its card read, and no problem in it. */
@@ -626,10 +767,79 @@ export function writeCardChange(ctx: BoardContext, loaded: LoadedCard, at: strin
   if (!reread.card || reread.problems.length > 0) {
     throw new BoardRefusal("invalid", `Refused: the card would not read back after the change: ${reread.problems.join("; ")}. Nothing was written.`);
   }
-  replaceCardFile(ctx, loaded, text);
+  // The copies first, each a new file in its card's folder of copies; taken back when the card cannot be written.
+  const written = writeCopies(ctx, result.files?.write ?? []);
+  try {
+    replaceCardFile(ctx, loaded, text);
+  } catch (error) {
+    takeBack(written);
+    throw error;
+  }
   appendEvents(ctx.dir, owed ? [owed, ...result.events] : result.events);
   noteCards(ctx, [{ id: card.id, file: loaded.file, raw: text, data: reread.card }]);
+  for (const file of result.files?.remove ?? []) removeCopy(file);
   return { card: { ...reread.card, file: loaded.file, hash: digest(text) }, events: result.events };
+}
+
+/**
+ * Writes the copies of a change, each into its card's folder of copies: the folder is made, and must
+ * be the board's own folder there (no link out of the board), and the file must be new (`wx`). A
+ * failure takes back what was written and refuses, so that nothing is left half done.
+ */
+function writeCopies(ctx: BoardContext, copies: Array<{ file: string; folder: string; bytes: Uint8Array }>): string[] {
+  const written: string[] = [];
+  try {
+    for (const copy of copies) {
+      fs.mkdirSync(copy.folder, { recursive: true });
+      const real = fs.realpathSync(copy.folder);
+      const expected = path.join(fs.realpathSync(ctx.dir), path.relative(path.resolve(ctx.dir), copy.folder));
+      if (real !== expected || path.dirname(path.resolve(copy.file)) !== path.resolve(copy.folder)) {
+        throw new BoardRefusal("attachment", "Refused: the board's folder of copies is not where it should be (a link out of the board folder?); nothing was written. Look at attachments/ in the board folder.");
+      }
+      fs.writeFileSync(copy.file, copy.bytes, { flag: "wx" });
+      written.push(copy.file);
+    }
+  } catch (error) {
+    takeBack(written);
+    if (error instanceof BoardRefusal) throw error;
+    throw new BoardRefusal("attachment", `Refused: the copy could not be written (${error instanceof Error ? error.message.replace(ctx.home, "<home>") : String(error)}); nothing was written.`);
+  }
+  return written;
+}
+
+function takeBack(files: string[]): void {
+  for (const file of files) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      // Left as it is: the next write of a copy picks another name.
+    }
+    removeEmptyFolder(path.dirname(file));
+  }
+}
+
+/** Removes a copy the card no longer names, and its card's folder of copies when nothing is left in it. */
+function removeCopy(file: string): void {
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isFile()) fs.rmSync(file);
+  } catch {
+    // Gone already.
+  }
+  removeEmptyFolder(path.dirname(file));
+}
+
+/** Removes a card's folder of copies when it is empty, and the board's `attachments/` with it when that is empty too. */
+function removeEmptyFolder(folder: string): void {
+  for (const target of [folder, path.dirname(folder)]) {
+    try {
+      if (path.basename(target) !== ATTACHMENTS_FOLDER && target !== folder) return;
+      if (fs.readdirSync(target).length > 0) return;
+      fs.rmdirSync(target);
+    } catch {
+      return;
+    }
+  }
 }
 
 /**
@@ -767,6 +977,8 @@ export interface CreateOptions {
   relationEvents?: boolean;
   /** Write a path under the home folder, outside the workspace, as `<home>/…` instead of refusing it (`--rewrite-paths`). Default: no. */
   rewriteHomePaths?: boolean;
+  /** Write an attachment that is a file under the home folder, outside the workspace, as `<home>/<path>` (its link), instead of refusing it; the other texts are not changed by it. Default: no. */
+  rewriteHomeAttachments?: boolean;
 }
 
 /** A card's refusal, beginning with how the call names the card (`label`), when it has one. */
@@ -835,7 +1047,7 @@ export function createCards(ctx: BoardContext, as: string, inputs: NewCardInput[
         if (String(to) === String(id)) throw new BoardRefusal("relation", "Refused: a card cannot relate to itself. Nothing was written.");
         if (!relations.some((entry) => entry.kind === relation.kind && String(entry.to) === String(to))) relations.push({ kind: relation.kind, to });
       }
-      const attachments = (input.attachments ?? []).map((attachment) => ({ ...attachment, path: cited(writing, oneLine(attachment.path, "an attachment's path"), rewritten) }));
+      const attachments = (input.attachments ?? []).map((attachment) => ({ ...attachment, path: citedAttachment(writing, options.rewriteHomeAttachments === true, attachment.path, rewritten) }));
       const status = input.status !== undefined && input.status.trim() !== "" ? cited(writing, oneLine(input.status, "the status"), rewritten) : undefined;
       const color = input.color === undefined || ["", "none"].includes(input.color.trim().toLowerCase()) ? undefined : requireCardColor(input.color);
       const data: CardData = {
@@ -1035,6 +1247,16 @@ export interface CardChanges {
   addRelations?: Array<{ kind: string; to: CardId }>;
   removeRelations?: Array<{ kind: string; to: CardId }>;
   addAttachments?: Attachment[];
+  /**
+   * Attachments to take off the card, each named by its path as the card keeps it (or as a path of
+   * this machine) and its lines. A copy in the board goes with it, when no other card names it.
+   */
+  removeAttachments?: Attachment[];
+  /**
+   * Files to copy into the board (`attachments/<id>/<name>` in the board folder, attachments.ts), each
+   * attached as its copy, with an `attachment.added` that says `copy: true` and its `size`.
+   */
+  copyAttachments?: AttachmentCopy[];
   /** Typed fields to set; null removes one. */
   fields?: Record<string, YamlValue | null>;
 }
@@ -1053,9 +1275,17 @@ export interface CardChanges {
  * this machine cited first (the repository's as the path in it, the workspace's as
  * `<repository>:<path>`; with `rewriteHomePaths`, the home folder's as `<home>/…`), and the event
  * of the change lists them (`data.rewritten`: the `item.updated` for the first three, a tag's or an
- * attachment's own event for the others).
+ * attachment's own event for the others). An attachment's path is written as attachments.ts says
+ * (`citedAttachment`): with `rewriteHomeAttachments`, a file under the home folder outside the
+ * workspace is linked as `<home>/<path>` (the page asks for it for the files it attaches); a path of
+ * this machine outside the workspace and the home folder is refused. Each attachment removed gets
+ * its `attachment.removed`.
  */
-export function updateCard(ctx: BoardContext, id: CardId, input: { as: string; changes: CardChanges; expectUpdated?: string; rewriteHomePaths?: boolean }): WriteResult {
+export function updateCard(
+  ctx: BoardContext,
+  id: CardId,
+  input: { as: string; changes: CardChanges; expectUpdated?: string; rewriteHomePaths?: boolean; rewriteHomeAttachments?: boolean }
+): WriteResult {
   return changeCard(ctx, id, input.as, input.expectUpdated, (card, config, participant, at, cards) => {
     const { changes } = input;
     // The decision is the person's: an agent's write that gives one (set, changed, even as it was) or removes the card's is refused.
@@ -1163,12 +1393,41 @@ export function updateCard(ctx: BoardContext, id: CardId, input: { as: string; c
     }
     for (const attachment of changes.addAttachments ?? []) {
       const own: string[] = [];
-      const written = { ...attachment, path: cited(writing, oneLine(attachment.path, "an attachment's path"), own) };
+      const written = { ...attachment, path: citedAttachment(writing, input.rewriteHomeAttachments === true, attachment.path, own) };
       if (next.attachments.some((entry) => entry.path === written.path && entry.lines === written.lines)) continue;
       refuseUnsafe(scope, "an attachment's path", `${written.path}${written.lines ? `:${written.lines}` : ""}`, names);
       next.attachments.push(written);
       events.push({ at, by, item, kind: "attachment.added", data: { path: written.path, ...(written.lines ? { lines: written.lines } : {}), ...rewrittenData(own) } });
     }
+    // An attachment to remove is named as the card keeps it; a path of this machine is read in its form first (nothing is written for it).
+    const copyPlaces = { root: scope.root, board: ctx.dir };
+    const removedCopies: string[] = [];
+    for (const attachment of changes.removeAttachments ?? []) {
+      const given = oneLine(attachment.path, "an attachment's path");
+      const form = isMachinePath(given, ctx.home) ? attachmentForm({ root: scope.root, workspace: scope.workspace ?? workspaceOf(scope.root), home: scope.home }, given) : undefined;
+      const kept = form?.path ?? given;
+      const lines = typeof attachment.lines === "string" && attachment.lines.trim() !== "" ? attachment.lines.trim() : undefined;
+      const index = next.attachments.findIndex((entry) => entry.path === kept && (entry.lines ?? undefined) === lines);
+      if (index === -1) continue;
+      next.attachments.splice(index, 1);
+      const copy = isCopyPath(copyPlaces, kept);
+      events.push({ at, by, item, kind: "attachment.removed", data: { path: kept, ...(lines ? { lines } : {}), ...(copy ? { copy: true } : {}) } });
+      if (copy) removedCopies.push(kept);
+    }
+    // Copies into the board: each read and checked now, written with the card (writeCardChange), under the board's lock.
+    const copies: Array<{ file: string; folder: string; bytes: Uint8Array }> = [];
+    const taken = new Set<string>();
+    for (const request of changes.copyAttachments ?? []) {
+      const prepared = preparedCopy(ctx, writing, card.id, request, names, taken);
+      refuseUnsafe(scope, "the copy's name", prepared.attachment.path, names);
+      next.attachments.push(prepared.attachment);
+      copies.push(prepared.write);
+      events.push({ at, by, item, kind: "attachment.added", data: { path: prepared.attachment.path, ...(prepared.attachment.lines ? { lines: prepared.attachment.lines } : {}), copy: true, size: prepared.size } });
+    }
+    // A copy taken off goes with it, unless this card or another still names it.
+    const named = (stored: string): boolean =>
+      next.attachments.some((entry) => entry.path === stored) || cards.some((other) => String(other.id) !== String(card.id) && other.attachments.some((entry) => entry.path === stored));
+    const removals = [...new Set(removedCopies)].filter((stored) => !named(stored)).map((stored) => path.resolve(scope.root, ...stored.split("/")));
     if (changes.fields) {
       // A decision's ask is named on its own in the event ("changed its ask"); the other fields as "fields".
       const changed = new Set<string>();
@@ -1210,7 +1469,7 @@ export function updateCard(ctx: BoardContext, id: CardId, input: { as: string; c
     if (updated.length > 0) {
       events.unshift({ at, by, item, kind: "item.updated", data: { fields: updated, ...decided, ...(updated.includes("description") ? addressing(next.description, config) : {}), ...rewrittenData(rewritten) } });
     }
-    return { next, events };
+    return { next, events, ...(copies.length > 0 || removals.length > 0 ? { files: { write: copies, remove: removals } } : {}) };
   });
 }
 

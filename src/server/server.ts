@@ -1,6 +1,21 @@
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import path from "node:path";
 import {
+  attachmentForm,
+  attachmentKind,
+  attachmentWhere,
+  COPY_LIMITS,
+  expandHomeRelative,
+  resolveAttachment,
+  type AttachmentCopy,
+  findUnsafe,
+  isMachinePath,
+  readPrivateNames,
+  unsafeWords,
+  viewAttachment,
+  type AttachmentPlaces,
   addComment,
   archiveCard,
   boardContext,
@@ -45,6 +60,8 @@ import {
   type YamlValue
 } from "../core/index.js";
 import type {
+  AttachmentCheck,
+  AttachmentCheckPayload,
   BatchCardResult,
   BatchOperationName,
   BatchPayload,
@@ -57,7 +74,7 @@ import type {
   ScheduleWritePayload,
   WritePayload
 } from "./contract.js";
-import { editorInfo } from "./editor.js";
+import { editorInfo, placesOf } from "./editor.js";
 import { PageFiles } from "./page.js";
 import { BoardStream } from "./stream.js";
 import { boardPayload, cardDetail, eventItem, notificationsPayload, personOf, summariesOf, summaryOf } from "./views.js";
@@ -111,6 +128,14 @@ export interface BoardServerOptions {
   schedulesEveryMs?: number;
   /** The timer the schedules run on: Node's setInterval and clearInterval when not given (tests give their own, driven by their clock). */
   timers?: ScheduleTimers;
+  /**
+   * The workspace's projects on this machine, by name, as a host knows them (a desktop app's
+   * workspace), read with each request: a card's `<project>:<path>` attachment is found in that
+   * project's folder when no folder of that name is in the workspace folder, and a file a person
+   * attaches from such a folder is written `<project>:<path>`. Not given: the workspace folder alone,
+   * as before.
+   */
+  projects?: () => ReadonlyArray<{ name: string; folder: string }>;
 }
 
 /** A repeating timer: what the page's process runs the schedules with. */
@@ -289,9 +314,116 @@ function changesOf(body: Body): CardChanges {
       return { path: entry.path, ...(typeof entry.lines === "string" && entry.lines.trim() !== "" ? { lines: entry.lines.trim() } : {}) };
     });
   }
+  if (input.removeAttachments !== undefined && input.removeAttachments !== null) {
+    if (!Array.isArray(input.removeAttachments)) throw usage("Refused: removeAttachments must be a list of { path, lines }; nothing was written.");
+    changes.removeAttachments = input.removeAttachments.map((item) => {
+      const entry = item as Record<string, unknown>;
+      if (typeof item !== "object" || item === null || typeof entry.path !== "string" || (entry.lines !== undefined && typeof entry.lines !== "string")) {
+        throw usage('Refused: each attachment to remove must be { path: "<path as the card keeps it>", lines: "<lines>" }; nothing was written.');
+      }
+      return { path: entry.path, ...(typeof entry.lines === "string" && entry.lines.trim() !== "" ? { lines: entry.lines.trim() } : {}) };
+    });
+  }
   const fields = fieldsOf(input.fields);
   if (fields) changes.fields = fields;
   return changes;
+}
+
+/** How many paths one check looks at: a paste of more than this is no list of files a person picked. */
+const MAX_CHECKED = 200;
+
+/**
+ * POST /api/attachments/check: each path a person gave (pasted, dropped, chosen), as the card would
+ * keep it (the core's `attachmentForm` for a path of this machine: in the repository, the workspace,
+ * a project the host knows, or the home folder as `<home>/…`), whether something is there, and its
+ * name, kind and place; or why it cannot be attached (outside all of these, or a text the guard
+ * refuses). Writes nothing.
+ */
+function checkAttachments(ctx: BoardContext, places: AttachmentPlaces, paths: string[]): AttachmentCheck[] {
+  const { config } = readBoardConfig(ctx.dir);
+  const scope = { dir: ctx.dir, root: ctx.root, home: ctx.home, workspace: workspaceOf(ctx.root, config), ...(ctx.sanitizer ? { sanitizer: ctx.sanitizer } : {}) };
+  const names = readPrivateNames(ctx.dir);
+  return paths.slice(0, MAX_CHECKED).map((given): AttachmentCheck => {
+    const text = given.trim();
+    const lined = /^(.+?):(\d+(?:-\d+)?)$/.exec(text);
+    const body = lined ? lined[1]! : text;
+    const lines = lined ? lined[2]! : undefined;
+    if (body === "") return { given, exists: false, refused: "No path." };
+    const name = path.basename(body.replace(/[\\/]+$/, ""));
+    // The file's own name passes the guard, as a copy's name will.
+    const unsafeName = findUnsafe(scope, name, names);
+    if (unsafeName) return { given, exists: false, refused: unsafeWords(unsafeName, "this file's name") };
+    if (isMachinePath(body, ctx.home)) {
+      const absolute = path.resolve(expandHomeRelative(body, ctx.home));
+      const here = statOf(absolute);
+      const form = attachmentForm(places, body);
+      if (form === undefined) {
+        // Not in the workspace nor under the home folder: no link, but a copy into the board may still be made.
+        return {
+          given,
+          ...(lines ? { lines } : {}),
+          name,
+          kind: attachmentKind(name, here.folder),
+          exists: here.exists,
+          ...(here.size !== undefined ? { size: here.size } : {}),
+          copyable: here.copyable,
+          linkRefused: "It is not in a project of the workspace or under the home folder, so a card cannot link to it: copy it into the board instead."
+        };
+      }
+      const unsafe = findUnsafe(scope, form.path, names);
+      if (unsafe) return { given, exists: false, refused: unsafeWords(unsafe, "this path") };
+      const view = viewAttachment(places, { path: form.path, ...(lines ? { lines } : {}) });
+      return { given, path: form.path, ...(lines ? { lines } : {}), name: view.name, kind: view.kind, ...(view.place ? { place: view.place } : {}), where: attachmentWhere(view), exists: here.exists, ...(here.size !== undefined ? { size: here.size } : {}), copyable: here.copyable };
+    }
+    const unsafe = findUnsafe(scope, body, names);
+    if (unsafe) return { given, exists: false, refused: unsafeWords(unsafe, "this path") };
+    const view = viewAttachment(places, { path: body, ...(lines ? { lines } : {}) });
+    const here = view.absolute !== undefined ? statOf(view.absolute) : { exists: false, folder: false, copyable: false };
+    return {
+      given,
+      path: body,
+      ...(lines ? { lines } : {}),
+      name: view.name,
+      kind: view.kind,
+      ...(view.place ? { place: view.place } : {}),
+      where: attachmentWhere(view),
+      exists: view.exists,
+      ...(here.size !== undefined ? { size: here.size } : {}),
+      copyable: here.copyable && view.place !== "board"
+    };
+  });
+}
+
+/** What is at a path of this machine, a link not followed: whether something is there, a folder, a regular file's size (copyable). */
+function statOf(absolute: string): { exists: boolean; folder: boolean; size?: number; copyable: boolean } {
+  try {
+    const stat = fs.lstatSync(absolute);
+    if (stat.isSymbolicLink()) return { exists: fs.existsSync(absolute), folder: false, copyable: false };
+    return { exists: true, folder: stat.isDirectory(), ...(stat.isFile() ? { size: stat.size } : {}), copyable: stat.isFile() };
+  } catch {
+    return { exists: false, folder: false, copyable: false };
+  }
+}
+
+/**
+ * A change's `copyAttachments`: each a file of this machine by its path, or a card's link to copy
+ * (`<home>/…`, `api:src/x.ts`), found here with the projects the host knows, so that the core reads
+ * the file it names.
+ */
+function copiesOf(input: Body, places: AttachmentPlaces): AttachmentCopy[] | undefined {
+  const value = input.copyAttachments;
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw usage("Refused: copyAttachments must be a list of { path, lines, large }; nothing was written.");
+  return value.map((item) => {
+    const entry = item as Record<string, unknown>;
+    if (typeof item !== "object" || item === null || typeof entry.path !== "string" || (entry.lines !== undefined && typeof entry.lines !== "string") || (entry.large !== undefined && typeof entry.large !== "boolean")) {
+      throw usage('Refused: each file to copy must be { path: "<path>", lines: "<lines>", large: true|false }; nothing was written.');
+    }
+    const given = entry.path.trim();
+    const found = isMachinePath(given, places.home) ? undefined : resolveAttachment(places, given);
+    const source = found?.found === "file" && found.place !== "board" ? found.absolute : given;
+    return { path: source, ...(typeof entry.lines === "string" && entry.lines.trim() !== "" ? { lines: entry.lines.trim() } : {}), ...(entry.large === true ? { large: true } : {}) };
+  });
 }
 
 /** Where a dropped card goes in its column: below the card `after` names, or at the top (null); undefined when the move does not say. */
@@ -426,6 +558,16 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
   personOf(readBoardConfig(ctx.dir).config);
   // Where the files the cards cite are: the repository and the board's workspace, read with each request (board.json may change while it is served).
   const editor = (): EditorInfo => editorInfo(ctx.root, workspaceOf(ctx.root, readBoardConfig(ctx.dir).config));
+  // The projects a host knows on this machine (a desktop app's workspace): asked with each request, as they may change while it runs.
+  const projects = (): ReadonlyArray<{ name: string; folder: string }> => {
+    try {
+      return options.projects?.() ?? [];
+    } catch (error) {
+      log(`Pinboard: the host's projects could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  };
+  const detail = (id: CardId) => cardDetail(ctx, editor(), id, { projects: projects() });
   const page = new PageFiles(options.pageDir);
   const stream = new BoardStream(ctx, {
     debounceMs: options.debounceMs ?? 120,
@@ -494,7 +636,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
     const { config } = readBoardConfig(ctx.dir);
     stream.scan();
     const payload: WritePayload = {
-      card: cardDetail(ctx, editor(), result.card.id),
+      card: detail(result.card.id),
       summary: summaryOf(ctx, result.card.id),
       events: result.events.map((event) => eventItem(event, config))
     };
@@ -513,7 +655,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
           markOpened(ctx, person(), id);
           stream.scan();
         }
-        return { status: 200, body: cardDetail(ctx, editor(), id) };
+        return { status: 200, body: detail(id) };
       }
     },
     {
@@ -521,7 +663,32 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
       pattern: /^\/api\/items\/([^/]+)$/,
       run: (match, _url, body) => {
         const expectUpdated = optionalText(body, "expectUpdated", "expectUpdated");
-        return written(updateCard(ctx, cardIdOf(match[1]!), { as: person(), changes: changesOf(body), ...(expectUpdated !== undefined ? { expectUpdated } : {}) }));
+        // The page asks for the files it attaches under the home folder to be linked as <home>/… (`rewriteHomeAttachments`).
+        if (body.rewriteHomeAttachments !== undefined && typeof body.rewriteHomeAttachments !== "boolean") throw usage("Refused: rewriteHomeAttachments must be true or false; nothing was written.");
+        const changes = changesOf(body);
+        const copies = copiesOf(body.changes as Body, placesOf(editor(), ctx.home, projects(), ctx.dir));
+        if (copies) changes.copyAttachments = copies;
+        return written(
+          updateCard(ctx, cardIdOf(match[1]!), {
+            as: person(),
+            changes,
+            ...(expectUpdated !== undefined ? { expectUpdated } : {}),
+            ...(body.rewriteHomeAttachments === true ? { rewriteHomeAttachments: true } : {})
+          })
+        );
+      }
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/attachments\/check$/,
+      run: (_match, _url, body) => {
+        const paths = textList(body, "paths", "paths");
+        if (!paths) throw usage("Refused: the request has no paths ({ paths: [ … ] }) to check.");
+        const payload: AttachmentCheckPayload = {
+          results: checkAttachments(ctx, placesOf(editor(), ctx.home, projects(), ctx.dir), paths),
+          copyLimits: { warnBytes: COPY_LIMITS.warnBytes, maxBytes: COPY_LIMITS.maxBytes }
+        };
+        return { status: 200, body: payload };
       }
     },
     {
@@ -750,8 +917,54 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
   };
 
   const refuse = (res: ServerResponse, status: number, code: string, message: string, details?: Record<string, unknown>): void => {
-    const body: RefusalPayload = { refused: code, message, ...(details ? { ...(details.card !== undefined ? { card: details.card as CardId } : {}), ...missingOf(details) } : {}) };
+    const body: RefusalPayload = {
+      refused: code,
+      message,
+      ...(details
+        ? {
+            ...(details.card !== undefined ? { card: details.card as CardId } : {}),
+            ...missingOf(details),
+            ...(typeof details.size === "number" ? { size: details.size } : {}),
+            ...(details.confirm === true ? { confirm: true } : {})
+          }
+        : {})
+    };
     sendJson(res, status, body);
+  };
+
+  /**
+   * POST /api/items/:id/attachments/upload?name=<file name>[&lines=…][&large=1][&expectUpdated=…]: a
+   * copy into the board from a file's bytes, for a page with no host to read the file from its path
+   * (a browser: a dropped or chosen file has its bytes). The body is the file, as
+   * application/octet-stream (no other site's page can send that without asking first), at most
+   * COPY_LIMITS.maxBytes; the core checks it as any copy (its size, a text's content, its name).
+   */
+  const upload = async (req: IncomingMessage, res: ServerResponse, id: CardId, url: URL): Promise<void> => {
+    if (!/^application\/octet-stream\b/i.test(String(req.headers["content-type"] ?? ""))) {
+      throw new RequestProblem(415, "usage", "Refused: a file to copy is sent as its bytes (Content-Type: application/octet-stream); nothing was written.");
+    }
+    const name = url.searchParams.get("name");
+    if (name === null || name.trim() === "") throw usage("Refused: the upload has no name (?name=<the file's name>); nothing was written.");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      size += buffer.length;
+      if (size > COPY_LIMITS.maxBytes) {
+        throw new RequestProblem(413, "attachment", `Refused: the file is larger than ${COPY_LIMITS.maxBytes / (1024 * 1024)} MB, the most a copy into the board may be (it goes into git with the board); nothing was written. Link to it instead.`);
+      }
+      chunks.push(buffer);
+    }
+    const lines = url.searchParams.get("lines");
+    const expectUpdated = url.searchParams.get("expectUpdated");
+    const reply = written(
+      updateCard(ctx, id, {
+        as: person(),
+        changes: { copyAttachments: [{ name, bytes: Buffer.concat(chunks), ...(lines ? { lines } : {}), ...(url.searchParams.get("large") === "1" ? { large: true } : {}) }] },
+        ...(expectUpdated ? { expectUpdated } : {})
+      })
+    );
+    sendJson(res, reply.status, reply.body);
   };
 
   /** The Host a browser sends to this process; anything else is a page of another site reaching it through DNS. */
@@ -782,6 +995,19 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
       }
       const since = url.searchParams.get("since");
       stream.connect(req, res, since !== null && /^\d+$/.test(since) ? Number(since) : undefined);
+      return;
+    }
+    const uploading = /^\/api\/items\/([^/]+)\/attachments\/upload$/.exec(url.pathname);
+    if (uploading) {
+      if (method !== "POST") {
+        sendJson(res, 405, { refused: "usage", message: `${url.pathname} answers POST.` }, { Allow: "POST" });
+        return;
+      }
+      if (!originAllowed(req)) {
+        refuse(res, 403, "origin", "Refused: a write from another site; nothing was written.");
+        return;
+      }
+      await upload(req, res, cardIdOf(uploading[1]!), url);
       return;
     }
     if (url.pathname.startsWith("/api/")) {
