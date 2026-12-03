@@ -181,6 +181,9 @@ served to this machine only. Leave the terminal running; if it stops, run the co
 - **Tags, relations, attachments, a colour mark** (yours: no agent sets it) on each card;
   search by words or `#42`; "what changed since you last looked"; keyboard shortcuts under `?`;
   "open in the editor".
+- **Edit while the card moves on.** A save is refused only when someone else changed that same
+  field while you wrote: both versions show, yours stays, and you keep yours or take theirs.
+  Closing a card on text you have not saved asks first.
 - **The editor works too.** A card is a markdown file in `items/`; a file changed by hand is
   noticed at the next check.
 
@@ -1021,7 +1024,7 @@ Every refusal, by the code `--json` gives it:
 | `machine-path` | 1 | The text holds a path of this machine outside the workspace; a link to a file outside the workspace and the home folder; a copy whose text holds a path of this machine. |
 | `attachment` | 1 | A copy into the board that is not made: no file there, a folder or a link (a symlink), more than 25 MB, 5 MB or more without `--large`, a text file of more than 2 MB (too large for the secret check). |
 | `private-name` | 1 | The text holds a name of `private-names.txt`. |
-| `stale` | 1 | The card changed since it was read (`--if-updated`), or while it was written; a schedule's file changed while it was written. |
+| `stale` | 1 | The card changed since it was read (`--if-updated`), or while it was written; for a write that gives its base (the page's), a part it sets changed since; a schedule's file changed while it was written. |
 | `invalid` | 1 | A file of the board that cannot be read (a card, `board.json`, a cursor), or one id on two cards; a batch file that does not read, or two of its cards with one key. |
 | `imported` | 1 | `import` of a document it imported already. |
 | `busy` | 1 | Another writer holds the board's lock: retry. |
@@ -1125,6 +1128,12 @@ path as a card would keep it, whether a file is there, and why not; writes nothi
 `rewriteHomeAttachments: true` (the page asks for a home-folder file to be linked as `<home>/…`),
 and `POST /api/items/<id>/attachments/upload?name=<file name>` with the file's bytes as
 `application/octet-stream` (a copy into the board, at most 25 MB).
+
+`PUT /api/items/<id>` and a move may give `base` beside `expectUpdated`: what the writer read of
+each part it sets (`{ description: "…" }`, `{ fields: { ask: "…" } }`, `{ column: "inbox" }`; null
+for none), and the write is then refused (409, `parts` naming them) only when one of those parts
+changed since. Without `base`, `expectUpdated` checks the whole card, as before (the core's
+`updateCard` and `moveCard` take the same `base`).
 
 The page's rule for a decision that still waits on you is the core's too:
 `waitsForDecision(card, board)`, with `lastColumnOf(board)`. It takes a card as the core reads it

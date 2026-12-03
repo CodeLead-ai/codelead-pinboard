@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import type { ParticipantInfo } from "../../server/contract.js";
 import { CloseIcon, EditIcon, PlusIcon } from "./icons.js";
 import { useMentionPicker } from "./Mentions.js";
@@ -6,49 +6,180 @@ import { classes, FOR_CODELEAD_TAG } from "./model.js";
 
 /**
  * Editing a card is per field (spec 6.2), never a form that replaces the whole card. Each editor
- * keeps the card's `updated` from the moment editing began and sends it with the save, so a card
- * that changed meanwhile is refused (409) instead of overwritten; the refusal's words show under
- * the editor and the text stays in it. ⌘↵ (or Ctrl+Enter) saves, Esc cancels.
+ * keeps what the card said of its part when editing began (its base) and sends it with the save: the
+ * board refuses the save only when someone else changed that very part meanwhile, never because
+ * something else on the card changed (a comment, an attachment, a tag, a move). Then the editor shows
+ * the other version above the person's text, which stays, and the person keeps theirs or takes the
+ * other (`ConflictNotice`). Any other refusal's words show under the editor, the text still in it.
+ * A re-read of the card or a line of the live stream never replaces an open editor's text.
+ * ⌘↵ (or Ctrl+Enter) saves, Esc cancels.
  */
-export type Save<T> = (value: T, expectUpdated: string) => Promise<string | null>;
 
-export function useEdit<T>(updated: string, save: Save<T>) {
+/** What a save came to: null when it was written; a refusal's words; or `conflict` (the parts) when the part being saved was changed by someone else meanwhile, and nothing was written. */
+export type SaveAnswer = null | string | { conflict: string[] };
+
+/** A save of one part: the value, what the card said of the part when editing began (`base`, as the card keeps it), and the card's `updated` the editor knows. */
+export type Save<T> = (value: T, base: unknown, expectUpdated: string) => Promise<SaveAnswer>;
+
+/** Two values of a part as the card keeps them are the same (no value and null alike). */
+export function samePart(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+}
+
+/**
+ * One editor's save: `current` is the part as the card keeps it now (`updated` its time). Editing
+ * begins from it (the base); a save sends the base, and while the card still says what the editor
+ * began from, the editor takes the card's newest `updated` as the one it read (the page's own writes
+ * to other parts, anyone's, do not make it stale). After a conflict the person has the other version
+ * in front of them: saving again keeps theirs over it.
+ */
+export function useEdit<T>(updated: string, current: unknown, save: Save<T>) {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
+  const base = useRef<unknown>(current);
   const since = useRef(updated);
-  const latest = useRef(updated);
-  latest.current = updated;
-  /** Set by a refusal: the next save is made knowing the card as it was read again. */
-  const knowsNewer = useRef(false);
+  const latest = useRef({ updated, current });
+  latest.current = { updated, current };
+  const sending = useRef(false);
+  const close = (): void => {
+    setEditing(false);
+    setError(null);
+    setConflict(false);
+  };
   return {
     editing,
     error,
+    conflict,
     busy,
     start: (): void => {
+      base.current = current;
       since.current = updated;
-      knowsNewer.current = false;
       setError(null);
+      setConflict(false);
       setEditing(true);
     },
-    cancel: (): void => {
-      setEditing(false);
-      setError(null);
-    },
+    cancel: close,
+    /** The other version is taken: the editor closes on what the card says now. */
+    takeTheirs: close,
     commit: async (value: T): Promise<void> => {
-      if (knowsNewer.current) since.current = latest.current;
+      if (sending.current) return;
+      if (conflict) base.current = latest.current.current;
+      if (samePart(latest.current.current, base.current)) since.current = latest.current.updated;
+      sending.current = true;
       setBusy(true);
-      const refused = await save(value, since.current);
-      setBusy(false);
-      if (refused) {
-        setError(refused);
-        knowsNewer.current = true;
-      } else {
-        setEditing(false);
+      let answer: SaveAnswer;
+      try {
+        answer = await save(value, base.current, since.current);
+      } finally {
+        sending.current = false;
+        setBusy(false);
+      }
+      if (answer === null) close();
+      else if (typeof answer === "string") setError(answer);
+      else {
+        setConflict(true);
         setError(null);
       }
     }
   };
+}
+
+/** An open editor, as the panel keeps it: its words ("the description"), whether it holds text not saved, and the part it edits. */
+export interface DraftReport {
+  label: string;
+  dirty: boolean;
+  part?: string;
+}
+
+/** Where an editor tells its panel it is open (and whether its text is saved): the panel asks before it closes on text not saved, and keeps an open editor on screen. */
+export const DraftsContext = createContext<((editor: string, report: DraftReport | null) => void) | null>(null);
+
+/** Tells the panel this editor is open (`open`), and whether it holds text not saved (`dirty`). */
+export function useDraft(open: boolean, dirty: boolean, label: string, part?: string): void {
+  const report = useContext(DraftsContext);
+  const id = useId();
+  useEffect(() => {
+    report?.(id, open ? { label, dirty, ...(part !== undefined ? { part } : {}) } : null);
+  }, [report, id, open, dirty, label, part]);
+  useEffect(() => () => report?.(id, null), [report, id]);
+}
+
+/** Who changed a part last, and when, as the card's events say it ("Claude Code", "at 14:02Z"). */
+export interface ChangedBy {
+  who: string;
+  at: string;
+}
+
+/** The words that name a part in the notice: "this description", or a field's name in quotes. */
+function thisPart(label: string): string {
+  return label.startsWith("the ") ? `this ${label.slice(4)}` : `“${label}”`;
+}
+
+/**
+ * Someone else changed the part being edited while the person was writing: nothing was saved, the
+ * person's text stays in the editor below, and the other version shows here. Keep mine saves the
+ * person's text over it; Take theirs drops the person's text (after asking, when there is any).
+ */
+export function ConflictNotice({
+  label,
+  changedBy,
+  theirs,
+  mineEmpty,
+  busy,
+  onKeepMine,
+  onTakeTheirs
+}: {
+  label: string;
+  changedBy?: ChangedBy | undefined;
+  theirs: ReactNode;
+  /** The person's text is empty, or the other version already: taking theirs loses nothing, so it asks nothing. */
+  mineEmpty: boolean;
+  busy: boolean;
+  onKeepMine: () => void;
+  onTakeTheirs: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const what = thisPart(label);
+  return (
+    <div className="conflict" role="status" data-testid="conflict">
+      <p className="conflict-words">
+        {changedBy ? `${changedBy.who} changed ${what} ${changedBy.at} while you were writing.` : `Someone changed ${what} while you were writing.`} Yours is kept below.
+      </p>
+      <div className="conflict-theirs">
+        <span className="conflict-label">Theirs, on the card now</span>
+        <div className="conflict-text" data-testid="conflict-theirs">
+          {theirs}
+        </div>
+      </div>
+      {asking ? (
+        <div className="conflict-actions">
+          <span className="conflict-ask">Drop your text and take theirs?</span>
+          <button type="button" className="secondary small" onClick={onTakeTheirs} data-testid="conflict-drop">
+            Drop mine
+          </button>
+          <button type="button" className="text-button" onClick={() => setAsking(false)}>
+            Keep writing
+          </button>
+        </div>
+      ) : (
+        <div className="conflict-actions">
+          <button type="button" className="primary small" onClick={onKeepMine} disabled={busy} data-testid="conflict-keep">
+            Keep mine
+          </button>
+          <button type="button" className="secondary small" onClick={() => (mineEmpty ? onTakeTheirs() : setAsking(true))} data-testid="conflict-take">
+            Take theirs
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A text as the other version shows it: as written, or "(empty)". */
+function theirText(text: string): ReactNode {
+  return text.trim() === "" ? <span className="empty-words">(empty)</span> : text;
 }
 
 function editKeys(onSave: () => void, onCancel: () => void) {
@@ -195,10 +326,18 @@ export function PreviewPane({ draft, preview, testId = "preview" }: { draft: str
   );
 }
 
-/** A text field: one line, or markdown over several; shown as `display` until edited. With `preview`, the markdown can be seen rendered while it is edited. */
+/**
+ * A text field: one line, or markdown over several; shown as `display` until edited. With `preview`,
+ * the markdown can be seen rendered while it is edited. `base` is the part as the card keeps it, when
+ * that is not the text itself (a field's value, null when the card has none); `changedBy` who changed
+ * it last, for the notice of a conflict.
+ */
 export function EditableText({
   label,
   value,
+  base,
+  part,
+  changedBy,
   updated,
   onSave,
   multiline = false,
@@ -213,6 +352,10 @@ export function EditableText({
 }: {
   label: string;
   value: string;
+  base?: unknown;
+  /** The part it edits, as the panel names it (`fields.ask`): the panel keeps the editor on screen while it is open. */
+  part?: string;
+  changedBy?: ChangedBy | undefined;
   updated: string;
   onSave: Save<string>;
   multiline?: boolean;
@@ -228,11 +371,12 @@ export function EditableText({
   /** The page's person, last in that list. */
   viewer?: string;
 }) {
-  const edit = useEdit(updated, onSave);
+  const edit = useEdit(updated, base === undefined ? value : base, onSave);
   const [draft, setDraft] = useState(value);
   const [mode, choose] = usePreviewMode();
   const begunWith = useRef(value);
   const input = useRef<HTMLInputElement>(null);
+  useDraft(edit.editing, draft !== begunWith.current, label, part);
   useEffect(() => {
     if (edit.editing) input.current?.focus();
   }, [edit.editing]);
@@ -249,6 +393,9 @@ export function EditableText({
     const shown = previewing ? mode : "write";
     return (
       <div className={classes("editor", className, previewing && `editor-${shown}`)} data-testid={testId ? `${testId}-editor` : undefined} onKeyDown={previewing ? editKeys(save, edit.cancel) : undefined}>
+        {edit.conflict ? (
+          <ConflictNotice label={label} changedBy={changedBy} theirs={theirText(value)} mineEmpty={draft.trim() === "" || draft === value} busy={edit.busy} onKeepMine={save} onTakeTheirs={edit.takeTheirs} />
+        ) : null}
         {previewing ? <PreviewModes shown={shown} onChoose={choose} /> : null}
         {multiline ? (
           <div className="editor-panes">
@@ -270,13 +417,6 @@ export function EditableText({
           <input ref={input} className="field-input" value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={editKeys(save, edit.cancel)} aria-label={label} />
         )}
         <EditorButtons busy={edit.busy} onSave={save} onCancel={edit.cancel} error={edit.error} />
-        {edit.error && value !== begunWith.current ? (
-          // This very field changed meanwhile: what the card says now, to merge by hand before saving again.
-          <div className="newer">
-            <span className="newer-label">Now on the card</span>
-            <p>{value === "" ? "(empty)" : value}</p>
-          </div>
-        ) : null}
       </div>
     );
   }
@@ -288,11 +428,36 @@ export function EditableText({
   );
 }
 
-/** A list field (options, what landed): one item per line when edited. */
-export function EditableList({ label, value, updated, onSave, numbered, emptyWords, render }: { label: string; value: string[]; updated: string; onSave: Save<string[]>; numbered: boolean; emptyWords: string; render: (item: string) => ReactNode }) {
-  const edit = useEdit(updated, onSave);
+/** A list field (options, what landed): one item per line when edited. `base`: the field as the card keeps it (null when it has none). */
+export function EditableList({
+  label,
+  value,
+  base,
+  part,
+  changedBy,
+  updated,
+  onSave,
+  numbered,
+  emptyWords,
+  render
+}: {
+  label: string;
+  value: string[];
+  base?: unknown;
+  part?: string;
+  changedBy?: ChangedBy | undefined;
+  updated: string;
+  onSave: Save<string[]>;
+  numbered: boolean;
+  emptyWords: string;
+  render: (item: string) => ReactNode;
+}) {
+  const edit = useEdit(updated, base === undefined ? value : base, onSave);
   const [draft, setDraft] = useState(value.join("\n"));
+  const begunWith = useRef(value.join("\n"));
+  useDraft(edit.editing, draft !== begunWith.current, label, part);
   const begin = (): void => {
+    begunWith.current = value.join("\n");
     setDraft(value.join("\n"));
     edit.start();
   };
@@ -305,8 +470,12 @@ export function EditableList({ label, value, updated, onSave, numbered, emptyWor
     );
   };
   if (edit.editing) {
+    const theirs = value.join("\n");
     return (
       <div className="editor">
+        {edit.conflict ? (
+          <ConflictNotice label={label} changedBy={changedBy} theirs={theirText(theirs)} mineEmpty={draft.trim() === "" || draft.trim() === theirs} busy={edit.busy} onKeepMine={save} onTakeTheirs={edit.takeTheirs} />
+        ) : null}
         <GrowingText className="field-input" value={draft} onChange={setDraft} onKeyDown={editKeys(save, edit.cancel)} autoFocus aria-label={label} minRows={3} placeholder="One per line" />
         <EditorButtons busy={edit.busy} onSave={save} onCancel={edit.cancel} error={edit.error} />
       </div>
@@ -339,13 +508,37 @@ export interface Decided {
   on: string;
 }
 
-/** The decision's `decided` (spec 5): which option, by whom, on which day. */
-export function DecidedEditor({ value, options, people, person, updated, onSave, describe }: { value: Decided | undefined; options: string[]; people: Array<{ id: string; name: string }>; person: string; updated: string; onSave: Save<Decided | null>; describe: (decided: Decided) => ReactNode }) {
-  const edit = useEdit(updated, onSave);
+/** The decision's `decided` (spec 5): which option, by whom, on which day. `base`: the field as the card keeps it (null when it has none). */
+export function DecidedEditor({
+  value,
+  base,
+  changedBy,
+  options,
+  people,
+  person,
+  updated,
+  onSave,
+  describe
+}: {
+  value: Decided | undefined;
+  base: unknown;
+  changedBy?: ChangedBy | undefined;
+  options: string[];
+  people: Array<{ id: string; name: string }>;
+  person: string;
+  updated: string;
+  onSave: Save<Decided | null>;
+  describe: (decided: Decided) => ReactNode;
+}) {
+  const edit = useEdit(updated, base, onSave);
   const today = new Date().toISOString().slice(0, 10);
   const [draft, setDraft] = useState<Decided>(value ?? { option: options[0] ?? "", by: person, on: today });
+  const begunWith = useRef(JSON.stringify(draft));
+  useDraft(edit.editing, JSON.stringify(draft) !== begunWith.current, "the decision", "fields.decided");
   const begin = (): void => {
-    setDraft(value ?? { option: options[0] ?? "", by: person, on: today });
+    const start = value ?? { option: options[0] ?? "", by: person, on: today };
+    begunWith.current = JSON.stringify(start);
+    setDraft(start);
     edit.start();
   };
   const save = (): void => {
@@ -355,6 +548,17 @@ export function DecidedEditor({ value, options, people, person, updated, onSave,
     const listed = options.includes(draft.option);
     return (
       <div className="editor decided-editor" onKeyDown={editKeys(save, edit.cancel)}>
+        {edit.conflict ? (
+          <ConflictNotice
+            label="the decision"
+            changedBy={changedBy}
+            theirs={value ? describe(value) : <span className="empty-words">Not decided.</span>}
+            mineEmpty={value !== undefined && value.option === draft.option.trim() && value.by === draft.by && value.on.slice(0, 10) === draft.on.slice(0, 10)}
+            busy={edit.busy}
+            onKeepMine={save}
+            onTakeTheirs={edit.takeTheirs}
+          />
+        ) : null}
         <div className="decided-row">
           <label className="mini-field">
             <span>option</span>
@@ -408,20 +612,22 @@ export function DecidedEditor({ value, options, people, person, updated, onSave,
   );
 }
 
-/** The task's size: S, M or L; a click sets it, a click on the one set clears it. */
-export function SizePicker({ value, updated, onSave }: { value: string | undefined; updated: string; onSave: Save<string | null> }) {
+/**
+ * The task's size: S, M or L; a click sets it, a click on the one set clears it. The click is made on
+ * the size shown (`base`, the field as the card keeps it): when someone else changed it meanwhile, the
+ * click writes nothing and says so.
+ */
+export function SizePicker({ value, base, updated, onSave }: { value: string | undefined; base: unknown; updated: string; onSave: Save<string | null> }) {
   const [error, setError] = useState<string | null>(null);
+  const pick = async (size: string): Promise<void> => {
+    const answer = await onSave(value === size ? null : size, base, updated);
+    setError(answer === null ? null : typeof answer === "string" ? answer : "Someone changed the size meanwhile: it shows theirs now. Pick again to change it.");
+  };
   return (
     <div>
       <div className="segmented" role="group" aria-label="Size">
         {["S", "M", "L"].map((size) => (
-          <button
-            key={size}
-            type="button"
-            aria-pressed={value === size}
-            className={classes(value === size && "on")}
-            onClick={async () => setError(await onSave(value === size ? null : size, updated))}
-          >
+          <button key={size} type="button" aria-pressed={value === size} className={classes(value === size && "on")} onClick={() => void pick(size)}>
             {size}
           </button>
         ))}
@@ -435,18 +641,23 @@ export function SizePicker({ value, updated, onSave }: { value: string | undefin
   );
 }
 
-/** Tags as chips (spec 6.2), each removable, and one more added with Enter. */
-export function TagEditor({ tags, known, updated, onAdd, onRemove }: { tags: string[]; known: string[]; updated: string; onAdd: Save<string>; onRemove: Save<string> }) {
+/**
+ * Tags as chips (spec 6.2), each removable, and one more added with Enter. A tag added or removed
+ * overwrites nothing anyone else wrote: it is sent without the card's `updated`, and never refused
+ * because something else on the card changed.
+ */
+export function TagEditor({ tags, known, onAdd, onRemove }: { tags: string[]; known: string[]; onAdd: (tag: string) => Promise<string | null>; onRemove: (tag: string) => Promise<string | null> }) {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  useDraft(adding, draft.trim() !== "", "a new tag");
   const forCodeLead = tags.includes(FOR_CODELEAD_TAG);
   const toggleCodeLead = async (): Promise<void> => {
     if (sending) return;
     setSending(true);
     try {
-      setError(await (forCodeLead ? onRemove : onAdd)(FOR_CODELEAD_TAG, updated));
+      setError(await (forCodeLead ? onRemove : onAdd)(FOR_CODELEAD_TAG));
     } finally {
       setSending(false);
     }
@@ -454,7 +665,7 @@ export function TagEditor({ tags, known, updated, onAdd, onRemove }: { tags: str
   const add = async (): Promise<void> => {
     const tag = draft.trim();
     if (tag === "") return;
-    const refused = await onAdd(tag, updated);
+    const refused = await onAdd(tag);
     setError(refused);
     if (!refused) {
       setDraft("");
@@ -469,7 +680,7 @@ export function TagEditor({ tags, known, updated, onAdd, onRemove }: { tags: str
       {tags.map((tag) => (
         <span key={tag} className={classes("chip", tag.startsWith("repo:") && "chip-repo-plain", tag.startsWith("by:") && "chip-by", tag === FOR_CODELEAD_TAG && "chip-codelead")}>
           {tag === FOR_CODELEAD_TAG ? "CodeLead" : tag}
-          <button type="button" className="chip-x" aria-label={`Remove the tag ${tag}`} title={`Remove ${tag}`} onClick={async () => setError(await onRemove(tag, updated))}>
+          <button type="button" className="chip-x" aria-label={`Remove the tag ${tag}`} title={`Remove ${tag}`} onClick={async () => setError(await onRemove(tag))}>
             <CloseIcon size={10} />
           </button>
         </span>

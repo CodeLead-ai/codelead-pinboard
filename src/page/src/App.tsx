@@ -3,6 +3,7 @@ import type {
   BatchInput,
   BatchPayload,
   BoardPayload,
+  CardBaseInput,
   CardChangesInput,
   CardDetail,
   CardMessage,
@@ -22,10 +23,12 @@ import { backdropText, columnEdge } from "./appearance.mjs";
 import { BoardView } from "./Board.js";
 import { BulkBar } from "./BulkBar.js";
 import { CardPanel, type PanelActions } from "./CardPanel.js";
+import type { SaveAnswer } from "./Editors.js";
 import { FilterBar } from "./FilterBar.js";
 import { cardAbove, classes, columnCards, columnName, keyOf, matches, onBoard, rankFor, readFilter, readStack, writeQuery, type Filter, type ReadyRefusal } from "./model.js";
 import { inProject, NO_PROJECT, projectEntries, projectTags, readProject } from "./projects.mjs";
 import { ProjectMenu } from "./ProjectMenu.js";
+import type { ReadyAnswer } from "./Ready.js";
 import { SchedulesMenu } from "./Schedules.js";
 import { extend, inBoardOrder, prune, selectAll, toggle } from "./selection.mjs";
 import { ThemeMenu } from "./ThemeMenu.js";
@@ -189,6 +192,10 @@ export function App() {
   const narrow = useNarrowerThan(WIDE_ENOUGH);
   const [flashed, setFlashed] = useState<Set<string>>(() => new Set());
   const [confirm, setConfirm] = useState<string | null>(null);
+  // Closing cards whose editors hold text not saved waits on the person's answer: what is not saved, and what closing does.
+  const [leaving, setLeaving] = useState<{ lines: string[]; go: () => void } | null>(null);
+  /** Per open card, the words of its editors that hold text not saved (CardPanel tells them). */
+  const unsavedRef = useRef(new Map<string, string[]>());
   const [toThread, setToThread] = useState<string | null>(null);
   // The cards whose move to Ready the board refused, by key: what each does not say yet (its panel shows the check, its tile a line).
   const [readyRefused, setReadyRefused] = useState<Record<string, ReadyRefusal>>({});
@@ -198,8 +205,17 @@ export function App() {
   const position = useRef(0);
   const stackRef = useRef(stack);
   stackRef.current = stack;
+  const detailsRef = useRef(details);
+  detailsRef.current = details;
   const personRef = useRef<string | undefined>(undefined);
   personRef.current = board?.person.id;
+  /**
+   * Per card, the turn of the latest read asked or write applied: a read answered after a newer read
+   * was asked, or after the page applied a write's answer, would set the card back to what it was, and
+   * is dropped (the newer read, or the stream's next line, brings the card as it is).
+   */
+  const detailTurns = useRef(new Map<string, number>());
+  const turn = useRef(0);
 
   // ------------------------------------------------------------------------------------------
   // Reading
@@ -236,19 +252,25 @@ export function App() {
     notesTimer.current = window.setTimeout(() => void loadNotes(), 120);
   }, [loadNotes]);
 
+  /** Reads a card again; the card as read (undefined when it could not be read), applied unless something newer came meanwhile. */
   const loadDetail = useCallback(
-    async (key: string, open: boolean) => {
+    async (key: string, open: boolean): Promise<CardDetail | undefined> => {
+      const mine = ++turn.current;
+      detailTurns.current.set(key, mine);
       try {
         const detail = await api.card(key, open);
+        if (open) refreshNotes();
+        if (detailTurns.current.get(key) !== mine) return detail;
         setDetails((previous) => ({ ...previous, [key]: detail }));
         setDetailErrors((previous) => {
           if (!(key in previous)) return previous;
           const { [key]: _gone, ...rest } = previous;
           return rest;
         });
-        if (open) refreshNotes();
+        return detail;
       } catch (error) {
-        setDetailErrors((previous) => ({ ...previous, [key]: wordsOf(error) }));
+        if (detailTurns.current.get(key) === mine) setDetailErrors((previous) => ({ ...previous, [key]: wordsOf(error) }));
+        return undefined;
       }
     },
     [refreshNotes]
@@ -517,6 +539,8 @@ export function App() {
 
   const applyWrite = useCallback((result: WritePayload) => {
     const key = keyOf(result.card.card.id);
+    // A read of the card still on its way was asked before this write's answer: it would set the card back.
+    detailTurns.current.set(key, ++turn.current);
     setDetails((previous) => ({ ...previous, [key]: result.card }));
     setBoard((previous) => withCard(previous, result.summary));
   }, []);
@@ -547,16 +571,19 @@ export function App() {
     });
   }, []);
 
-  /** A refusal's words; a card that changed meanwhile is read again first. */
+  /** A refusal's words; a card that changed meanwhile is read again first (a move someone else made meanwhile, in plain words). */
   const refusalWords = useCallback(
     async (key: string, error: unknown): Promise<string> => {
       if (error instanceof Refused && error.stale) {
-        await loadDetail(key, false);
+        const fresh = await loadDetail(key, false);
+        if (error.parts.includes("column")) {
+          return `Someone moved #${key} meanwhile${fresh ? ` (it is in ${board ? columnName(board, fresh.card.column) : fresh.card.column} now)` : ""}, so nothing was written. Move it again if you still want to.`;
+        }
         return `${error.message} The page has read it again.`;
       }
       return wordsOf(error);
     },
-    [loadDetail]
+    [loadDetail, board]
   );
 
   const perform = useCallback(
@@ -593,20 +620,41 @@ export function App() {
     [applyWrite, refusalWords, forgetReady]
   );
 
+  /**
+   * Closes the cards the stack `next` leaves out, then runs `go`: at once, or, when an editor of one of
+   * them holds text not saved, after the person says so (one question for them all).
+   */
+  const leaveTo = useCallback((next: string[], go: () => void) => {
+    const lines = stackRef.current
+      .filter((key) => !next.includes(key))
+      .flatMap((key) => {
+        const labels = unsavedRef.current.get(key) ?? [];
+        return labels.length > 0 ? [`#${key}: ${labels.join(", ")}`] : [];
+      });
+    if (lines.length === 0) go();
+    else setLeaving({ lines, go });
+  }, []);
+
+  /** Whether an open card's editors hold text not saved: such a card stays open when the person archives it. */
+  const keepsText = useCallback((key: string): boolean => (unsavedRef.current.get(key) ?? []).length > 0, []);
+
   const openCard = useCallback(
     (key: string, mode: "root" | "push" = "root", thread = false) => {
       setCapsule(false);
       setMoving(null);
-      setStack((previous) => (mode === "push" ? [...previous.filter((entry) => entry !== key), key] : [key]));
-      if (thread) setToThread(key);
-      void loadDetail(key, true);
+      const next = mode === "push" ? [...stackRef.current.filter((entry) => entry !== key), key] : [key];
+      leaveTo(next, () => {
+        setStack((previous) => (mode === "push" ? [...previous.filter((entry) => entry !== key), key] : [key]));
+        if (thread) setToThread(key);
+        void loadDetail(key, true);
+      });
     },
-    [loadDetail]
+    [loadDetail, leaveTo]
   );
 
   const popPanel = useCallback(() => {
-    setStack((previous) => previous.slice(0, -1));
-  }, []);
+    leaveTo(stackRef.current.slice(0, -1), () => setStack((previous) => previous.slice(0, -1)));
+  }, [leaveTo]);
 
   /** The new-card form in a column (a collapsed column opens for it). */
   const compose = useCallback(
@@ -633,7 +681,8 @@ export function App() {
       const place = (column: string, at: number) => (previous: BoardPayload | null): BoardPayload | null =>
         previous ? { ...previous, cards: previous.cards.map((entry) => (keyOf(entry.id) === key ? { ...entry, column, rank: at } : entry)) } : previous;
       setBoard(place(to, rank));
-      const { words: refused, ready } = await performMove(key, () => api.move(key, to, card.updated, undefined, after));
+      // Made from the column the tile shows: refused only when someone moved the card meanwhile, not when a comment arrived.
+      const { words: refused, ready } = await performMove(key, () => api.move(key, to, card.updated, undefined, after, card.column));
       if (refused) {
         setBoard(place(card.column, card.rank));
         // Refused by the Ready check: the card's panel opens with the check, the reason and what to fill in, beside the card.
@@ -676,17 +725,43 @@ export function App() {
       const updated = details[key]?.card.updated;
       const refused = await perform(key, () => api.archive(key, updated));
       if (refused) say(refused, "refusal");
-      else {
+      else if (keepsText(key)) {
+        // An editor of the card holds text not saved: the card stays open with it, archived.
+        say(`Archived #${key}: it left the board and stays in its file. Its card stays open: you have text there not saved yet.`);
+      } else {
         setStack((previous) => previous.filter((entry) => entry !== key));
         say(`Archived #${key}: it left the board and stays in its file.`);
       }
     },
-    [details, perform, say]
+    [details, perform, say, keepsText]
   );
 
   const actions: PanelActions = useMemo(
     () => ({
-      update: (key: string, expectUpdated: string, changes: CardChangesInput) => perform(key, () => api.update(key, expectUpdated, changes)),
+      // A tag, a relation, an attachment added or removed: nothing is overwritten, so no `updated` goes with it.
+      update: (key: string, changes: CardChangesInput) => perform(key, () => api.update(key, undefined, changes)),
+      /**
+       * A part of the card saved with what the person read of it: written, whatever else changed on the
+       * card meanwhile. Refused with the parts named, someone else changed that very part: the card is
+       * read again and the editor shows both versions (a conflict). Refused with no part named, the card's
+       * file changed while it was written: read again and sent again, without a word, at most three times
+       * in a row. Any other refusal comes back in its words.
+       */
+      save: async (key: string, changes: CardChangesInput, base: CardBaseInput, expectUpdated: string): Promise<SaveAnswer> => {
+        let expect = expectUpdated;
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            applyWrite(await api.update(key, expect, changes, base));
+            return null;
+          } catch (error) {
+            if (!(error instanceof Refused) || !error.stale) return wordsOf(error);
+            const fresh = await loadDetail(key, false);
+            if (error.parts.length > 0) return { conflict: error.parts };
+            if (attempt >= 3 || !fresh) return `${error.message} The page has read it again.`;
+            expect = fresh.card.updated;
+          }
+        }
+      },
       write: async (key: string, work: () => Promise<WritePayload>) => {
         try {
           applyWrite(await work());
@@ -701,30 +776,40 @@ export function App() {
       },
       say: (words: string) => say(words, "refusal"),
       tell: (words: string) => say(words),
-      comment: async (key: string, body: string, expectUpdated: string, moveTo?: string) =>
-        moveTo ? (await performMove(key, () => api.move(key, moveTo, expectUpdated, body))).words : perform(key, () => api.comment(key, body, expectUpdated)),
-      move: async (key: string, to: string, expectUpdated: string) => {
-        const { words: refused, ready } = await performMove(key, () => api.move(key, to, expectUpdated));
+      // A comment is appended and never stale; with a move, the move is made from the column the person saw.
+      comment: async (key: string, body: string, moveTo?: string, column?: string) =>
+        moveTo ? (await performMove(key, () => api.move(key, moveTo, detailsRef.current[key]?.card.updated, body, undefined, column))).words : perform(key, () => api.comment(key, body)),
+      move: async (key: string, to: string, column: string) => {
+        const { words: refused, ready } = await performMove(key, () => api.move(key, to, detailsRef.current[key]?.card.updated, undefined, undefined, column));
         // The Ready check's refusal shows in the panel, beside the card, with what to fill in.
         if (refused && !ready) say(refused, "refusal");
         return refused;
       },
-      makeReady: async (key: string, expectUpdated: string, fields: Record<string, unknown>) => {
+      makeReady: async (key: string, fields: Record<string, unknown>, base: Record<string, unknown>): Promise<ReadyAnswer> => {
         const to = board?.ready.column;
-        if (!to) return `The board has no Ready column; \`${board?.ready.command ?? "pinboard add-ready"}\` adds it.`;
-        let updated = expectUpdated;
+        if (!to) return { words: `The board has no Ready column; \`${board?.ready.command ?? "pinboard add-ready"}\` adds it.` };
+        let column = detailsRef.current[key]?.card.column;
+        let written: Record<string, unknown> | undefined;
         if (Object.keys(fields).length > 0) {
           try {
-            const result = await api.update(key, expectUpdated, { fields });
+            const result = await api.update(key, detailsRef.current[key]?.card.updated, { fields }, { fields: base });
             applyWrite(result);
-            updated = result.card.card.updated;
+            written = result.card.card.fields;
+            column = result.card.card.column;
           } catch (error) {
-            return refusalWords(key, error);
+            if (!(error instanceof Refused) || !error.stale) return { words: wordsOf(error) };
+            const fresh = await loadDetail(key, false);
+            if (error.parts.length > 0 && fresh) return { words: "Someone changed what you changed meanwhile; nothing was written.", conflict: error.parts, fields: fresh.card.fields };
+            return { words: `${error.message} The page has read it again.` };
           }
         }
-        const { words } = await performMove(key, () => api.move(key, to, updated));
+        const { words } = await performMove(key, () => api.move(key, to, detailsRef.current[key]?.card.updated, undefined, undefined, column));
         if (words === null) say(`Moved #${key} to ${columnName(board, to)}.`);
-        return words;
+        return { words, ...(written ? { fields: written } : {}) };
+      },
+      drafts: (key: string, unsaved: string[]) => {
+        if (unsaved.length > 0) unsavedRef.current.set(key, unsaved);
+        else unsavedRef.current.delete(key);
       },
       dismissReady: forgetReady,
       archive: (key: string) => setConfirm(key),
@@ -743,10 +828,10 @@ export function App() {
       },
       openRelated: (key: string) => openCard(key, "push"),
       back: popPanel,
-      crumb: (index: number) => setStack((previous) => previous.slice(0, index + 1)),
-      close: () => setStack([])
+      crumb: (index: number) => leaveTo(stackRef.current.slice(0, index + 1), () => setStack((previous) => previous.slice(0, index + 1))),
+      close: () => leaveTo([], () => setStack([]))
     }),
-    [perform, performMove, refusalWords, applyWrite, forgetReady, say, openCard, popPanel, board, runBatch, loadDetail]
+    [perform, performMove, applyWrite, forgetReady, say, openCard, popPanel, board, runBatch, loadDetail, leaveTo]
   );
 
   // ------------------------------------------------------------------------------------------
@@ -820,7 +905,7 @@ export function App() {
     };
 
     const onKey = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.isComposing || confirm) return;
+      if (event.defaultPrevented || event.isComposing || confirm || leaving) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       // A dialog (the bulk bar's) answers its own keys.
       if (target?.closest("dialog[open]")) return;
@@ -909,7 +994,7 @@ export function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [board, navigable, selected, moving, capsule, keys, schedulesOpen, composer, confirm, focusTile, openCard, popPanel, compose, tileRefs, picked]);
+  }, [board, navigable, selected, moving, capsule, keys, schedulesOpen, composer, confirm, leaving, focusTile, openCard, popPanel, compose, tileRefs, picked]);
 
   // ------------------------------------------------------------------------------------------
 
@@ -1019,33 +1104,36 @@ export function App() {
       const payload = await runBatch({ as: board.person.id, operation: "archive", ids: keys, expectUpdated: updatedOf(keys) });
       if (!payload) return;
       const archived = changedOf(payload);
-      const gone = new Set(archived.map((result) => keyOf(result.id)));
+      // An archived card whose editors hold text not saved stays open with it.
+      const gone = new Set(archived.map((result) => keyOf(result.id)).filter((key) => !keepsText(key)));
       setStack((previous) => previous.filter((key) => !gone.has(key)));
       const undo = archived.length === 0 ? undefined : undoing(() => undoBatch([{ as: board.person.id, operation: "unarchive", ids: archived.map((result) => result.id), expectUpdated: freshOf(archived) }]), "brought back to the board");
       say(bulkReport(payload, "archived", "archived already"), payload.refused > 0 ? "refusal" : "info", undo);
     },
-    [board, runBatch, updatedOf, undoing, undoBatch, say]
+    [board, runBatch, updatedOf, undoing, undoBatch, say, keepsText]
   );
 
+  // A tag added or removed (a project is a tag) overwrites nothing anyone else wrote: the bulk bar's tags, its
+  // projects and their Undo go without the cards' `updated`, so that a comment on one of them meanwhile refuses nothing.
   const bulkTag = useCallback(
     async (keys: string[], tag: string, add: boolean) => {
       if (!board || keys.length === 0) return;
-      const payload = await runBatch({ as: board.person.id, operation: "tags", ids: keys, ...(add ? { add: [tag] } : { remove: [tag] }), expectUpdated: updatedOf(keys) });
+      const payload = await runBatch({ as: board.person.id, operation: "tags", ids: keys, ...(add ? { add: [tag] } : { remove: [tag] }) });
       if (!payload) return;
       const changed = changedOf(payload);
       const undo =
         changed.length === 0
           ? undefined
-          : undoing(() => undoBatch([{ as: board.person.id, operation: "tags", ids: changed.map((result) => result.id), ...(add ? { remove: [tag] } : { add: [tag] }), expectUpdated: freshOf(changed) }]), add ? `untagged ${tag}` : `tagged ${tag} again`);
+          : undoing(() => undoBatch([{ as: board.person.id, operation: "tags", ids: changed.map((result) => result.id), ...(add ? { remove: [tag] } : { add: [tag] }) }]), add ? `untagged ${tag}` : `tagged ${tag} again`);
       say(bulkReport(payload, add ? `tagged ${tag}` : `untagged ${tag}`, add ? "had it already" : "did not have it"), payload.refused > 0 ? "refusal" : "info", undo);
     },
-    [board, runBatch, updatedOf, undoing, undoBatch, say]
+    [board, runBatch, undoing, undoBatch, say]
   );
 
   const bulkProject = useCallback(
     async (keys: string[], name: string, replace: boolean) => {
       if (!board || keys.length === 0) return;
-      const payload = await runBatch({ as: board.person.id, operation: "project", ids: keys, project: name, replace, expectUpdated: updatedOf(keys) });
+      const payload = await runBatch({ as: board.person.id, operation: "project", ids: keys, project: name, replace });
       if (!payload) return;
       const changed = changedOf(payload);
       // Each card's own way back: the tags its write added come off, the ones it removed go back.
@@ -1055,15 +1143,14 @@ export function App() {
         const add = tagsOf("tag.removed");
         const remove = tagsOf("tag.added");
         const group = JSON.stringify([add, remove]);
-        const input = groups.get(group) ?? { as: board.person.id, operation: "tags", ids: [], ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}), expectUpdated: {} };
+        const input = groups.get(group) ?? { as: board.person.id, operation: "tags", ids: [], ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}) };
         input.ids.push(result.id);
-        if (result.summary) input.expectUpdated![keyOf(result.id)] = result.summary.updated;
         groups.set(group, input);
       }
       const undo = changed.length === 0 ? undefined : undoing(() => undoBatch([...groups.values()]), "put back in their projects");
       say(bulkReport(payload, `set to the project ${name}`, `in ${name} already`), payload.refused > 0 ? "refusal" : "info", undo);
     },
-    [board, runBatch, updatedOf, undoing, undoBatch, say]
+    [board, runBatch, undoing, undoBatch, say]
   );
 
   const pick = useCallback((key: string, how: "toggle" | "extend", column: string[]) => {
@@ -1089,7 +1176,7 @@ export function App() {
     const target = event.target instanceof Element ? event.target : null;
     if (!target?.closest(".board") || target.closest(".panel, .tile, button, a, input, select, textarea, label, summary, .composer, .popover, [role='listbox']")) return;
     if ((window.getSelection()?.toString() ?? "") !== "") return;
-    setStack([]);
+    leaveTo([], () => setStack([]));
   };
 
   const cardIds = useMemo(() => new Set((board?.cards ?? []).map((card) => keyOf(card.id))), [board?.cards]);
@@ -1241,7 +1328,56 @@ export function App() {
         </div>
       ) : null}
       {confirm && board ? <ConfirmArchive id={confirm} title={titleOf(confirm)} onConfirm={() => void archive(confirm)} onCancel={() => setConfirm(null)} /> : null}
+      {leaving ? (
+        <ConfirmLeave
+          lines={leaving.lines}
+          onLeave={() => {
+            const { go } = leaving;
+            setLeaving(null);
+            go();
+          }}
+          onStay={() => setLeaving(null)}
+        />
+      ) : null}
     </div>
+  );
+}
+
+/** Closing a card on text not saved asks first, once for every card it closes: what is not saved, and the two ways. */
+function ConfirmLeave({ lines, onLeave, onStay }: { lines: string[]; onLeave: () => void; onStay: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    return () => dialog?.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="confirm"
+      onCancel={(event) => {
+        event.preventDefault();
+        onStay();
+      }}
+      aria-labelledby="leave-title"
+      data-testid="confirm-leave"
+    >
+      <h2 id="leave-title">Close without saving?</h2>
+      <p>Not saved yet:</p>
+      <ul className="leave-lines">
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      <div className="confirm-actions">
+        <button type="button" className="primary" onClick={onStay} autoFocus data-testid="leave-stay">
+          Keep writing
+        </button>
+        <button type="button" className="text-button" onClick={onLeave} data-testid="leave-close">
+          Close without saving
+        </button>
+      </div>
+    </dialog>
   );
 }
 

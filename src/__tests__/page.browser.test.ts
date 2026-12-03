@@ -11,8 +11,9 @@ import { buildPage, createBoardServer, pageLocation, type BoardServer } from "..
  * The page's main flows in a real browser, against the page as it is built and served, on a
  * board of the test's own: open the board, open a card from a notification, reply, move by drag
  * and by keyboard, filter without losing the columns, see a card edited on disk change in place,
- * create a card, comment and move in one step, archive, both themes, the mentions (the list
- * after @, the chip, the "@you" on a card), and a decision recorded on the panel (its event, its tile).
+ * create a card, comment and move in one step, archive, save an edit of a card an agent wrote on
+ * meanwhile, both themes, the mentions (the list after @, the chip, the "@you" on a card), and a
+ * decision recorded on the panel (its event, its tile).
  *
  * With PINBOARD_SCREENSHOTS=<folder>, it also saves the board and a card's panel, light and dark.
  */
@@ -85,8 +86,8 @@ describe.skipIf(!browser)("the board's page in a browser", () => {
     page = await context.newPage();
     page.on("pageerror", (error) => problems.push(error.message));
     page.on("console", (message) => {
-      // Not page errors: the fonts this test blocks, and the browser's line for the 409 one flow provokes on purpose.
-      if (message.type() === "error" && !/fonts\.googleapis|ERR_FAILED|status of 409 \(Conflict\)/.test(message.text())) problems.push(message.text());
+      // Not page errors: the fonts this test blocks.
+      if (message.type() === "error" && !/fonts\.googleapis|ERR_FAILED/.test(message.text())) problems.push(message.text());
     });
   }, 120_000);
 
@@ -283,7 +284,8 @@ describe.skipIf(!browser)("the board's page in a browser", () => {
     expect(await dialog.innerText()).toContain("Archive #6?");
     await dialog.getByRole("button", { name: "Archive" }).click();
     await expect.poll(() => tile(6).count()).toBe(0);
-    expect(await page.getByTestId("panel").count()).toBe(0);
+    // The stream's line can hide the tile before the archive's own answer closes the panel: wait for the panel too.
+    await expect.poll(() => page.getByTestId("panel").count()).toBe(0);
     expect(fs.readFileSync(fileOf(6), "utf8")).toMatch(/\narchived: \d{4}-/);
     await page.getByTestId("filter-archived").check();
     await expect.poll(() => tile(6).count()).toBe(1);
@@ -291,7 +293,7 @@ describe.skipIf(!browser)("the board's page in a browser", () => {
     await page.getByTestId("filter-archived").uncheck();
   });
 
-  it("refuses an edit of a card that changed meanwhile in the core's words, keeps the text, and saves it the second time", async () => {
+  it("saves an edit of a card an agent wrote on meanwhile, without a refusal: only a change of the same part would stop it", async () => {
     await tile(2).click();
     const panel = page.getByTestId("panel");
     await expect.poll(() => panel.locator(".panel-title").textContent()).toBe("Write the cache layer");
@@ -302,14 +304,10 @@ describe.skipIf(!browser)("the board's page in a browser", () => {
     await page.waitForTimeout(1100);
     addComment(ctx, 2, { as: "claude", body: "Half done; the TTL is still open." });
     await expect.poll(() => panel.getByTestId("comment").count()).toBe(2);
-    await panel.getByRole("button", { name: "Save" }).click();
-    await expect.poll(() => panel.locator(".refusal").textContent()).toMatch(/^Refused: card #2 changed since it was read .* The page has read it again\.$/);
     expect(await editor.inputValue()).toBe("Wrap the reads in a cache with a TTL of one minute.");
-    expect(fs.readFileSync(fileOf(2), "utf8")).not.toContain("Wrap the reads");
-    // The description itself did not change meanwhile: nothing to merge, and the second save is the person's choice.
-    expect(await panel.locator(".newer").count()).toBe(0);
     await panel.getByRole("button", { name: "Save" }).click();
     await expect.poll(() => panel.getByTestId("panel-description").innerText()).toContain("Wrap the reads in a cache");
+    expect(await panel.locator(".refusal").count()).toBe(0);
     expect(fs.readFileSync(fileOf(2), "utf8")).toContain("Wrap the reads in a cache with a TTL of one minute.");
     await page.keyboard.press("Escape");
     await expect.poll(() => page.getByTestId("panel").count()).toBe(0);

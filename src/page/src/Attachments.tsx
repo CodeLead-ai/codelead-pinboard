@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent, type ReactNode, type RefObject } from "react";
 import type { AttachmentCheck, AttachmentLine, AttachmentRef, CardChangesInput, HostAnswer, PinboardHost, WritePayload } from "../../server/contract.js";
 import { api, Refused, wordsOf } from "./api.js";
+import { useDraft } from "./Editors.js";
 import { ClipIcon, CloseIcon, CodeIcon, DocumentIcon, FileIcon, FolderIcon, ImageIcon, RevealIcon } from "./icons.js";
 import { classes } from "./model.js";
 
@@ -144,8 +145,8 @@ function inProject(item: AttachItem): boolean {
 }
 
 export interface UseAttachments {
-  /** Attaches paths of this machine (chosen, dropped, pasted, typed): checked first, then linked or offered the choice. */
-  attachPaths: (paths: string[]) => Promise<void>;
+  /** Attaches paths of this machine (chosen, dropped, pasted, typed): checked first, then linked or offered the choice; false when a path was refused (said in the message bar). */
+  attachPaths: (paths: string[]) => Promise<boolean>;
   /** Attaches files the page holds without their paths (the page in a browser): a copy is the one way. */
   attachFiles: (files: File[]) => void;
   /** Copies a card's link into the board, replacing the link in one write. */
@@ -186,7 +187,7 @@ const hasFiles = (event: { dataTransfer: DataTransfer | null }): boolean => Arra
  * (files, or one path a line), and the "Attach this file instead" hint for a path pasted into a text
  * field. `top`: only the panel on top listens.
  */
-export function useAttachments(options: { id: string; updated: string | undefined; top: boolean; host: Host | undefined; actions: AttachActions; panel: RefObject<HTMLElement | null> }): UseAttachments {
+export function useAttachments(options: { id: string; top: boolean; host: Host | undefined; actions: AttachActions; panel: RefObject<HTMLElement | null> }): UseAttachments {
   const latest = useRef(options);
   latest.current = options;
   const [pending, setPending] = useState<Pending | null>(null);
@@ -195,13 +196,15 @@ export function useAttachments(options: { id: string; updated: string | undefine
   const depth = useRef(0);
   const copyLimits = useRef({ warnBytes: 5 * 1024 * 1024, maxBytes: 25 * 1024 * 1024 });
 
+  // An attachment added, copied or removed overwrites nothing anyone else wrote: each write goes without the card's
+  // `updated`, so that it is never refused because something else on the card changed meanwhile.
   const link = useCallback(async (items: AttachItem[]): Promise<Refused | null> => {
-    const { id, updated, actions } = latest.current;
+    const { id, actions } = latest.current;
     const changes: CardChangesInput = {
       addAttachments: items.flatMap((item) => (item.kind === "path" && item.check.path ? [{ path: item.check.path, ...(item.check.lines ? { lines: item.check.lines } : {}) }] : []))
     };
     if (changes.addAttachments!.length === 0) return null;
-    return actions.write(id, () => api.update(id, latest.current.updated ?? updated, changes));
+    return actions.write(id, () => api.update(id, undefined, changes));
   }, []);
 
   /** Makes the copies; a refusal of the guard offers Link instead, a size that asks for it the confirmation. */
@@ -221,9 +224,9 @@ export function useAttachments(options: { id: string; updated: string | undefine
     for (const item of rest) {
       const refused =
         item.kind === "file"
-          ? await actions.write(id, () => api.upload(id, item.file, item.file.name, { ...(large ? { large: true } : {}), ...(latest.current.updated ? { expectUpdated: latest.current.updated } : {}) }))
+          ? await actions.write(id, () => api.upload(id, item.file, item.file.name, large ? { large: true } : {}))
           : await actions.write(id, () =>
-              api.update(id, latest.current.updated, {
+              api.update(id, undefined, {
                 ...(item.replaces ? { removeAttachments: [item.replaces] } : {}),
                 copyAttachments: [{ path: item.check.given, ...(item.check.lines ? { lines: item.check.lines } : {}), ...(large ? { large: true } : {}) }]
               })
@@ -242,9 +245,9 @@ export function useAttachments(options: { id: string; updated: string | undefine
   }, []);
 
   const attachPaths = useCallback(
-    async (paths: string[]): Promise<void> => {
+    async (paths: string[]): Promise<boolean> => {
       const { actions } = latest.current;
-      if (paths.length === 0) return;
+      if (paths.length === 0) return true;
       let checked: AttachmentCheck[];
       try {
         const payload = await api.checkAttachments(paths);
@@ -252,7 +255,7 @@ export function useAttachments(options: { id: string; updated: string | undefine
         copyLimits.current = payload.copyLimits;
       } catch (error) {
         actions.say(wordsOf(error));
-        return;
+        return false;
       }
       const words: string[] = [];
       const items: AttachItem[] = [];
@@ -265,11 +268,13 @@ export function useAttachments(options: { id: string; updated: string | undefine
       if (words.length > 0) actions.say(words.join(" "));
       const now = items.filter(inProject);
       const ask = items.filter((item) => !inProject(item));
+      let refused: Refused | null = null;
       if (now.length > 0) {
-        const refused = await link(now);
+        refused = await link(now);
         if (refused) actions.say(refused.message);
       }
       if (ask.length > 0) setPending({ kind: "choose", items: ask });
+      return words.length === 0 && refused === null;
     },
     [link]
   );
@@ -667,20 +672,23 @@ function CopyIntoIcon() {
  * The ways to attach under the tiles: a typed path (as before), the host's file dialog when there is
  * one, and, in a browser, a file input whose files can be copied into the board.
  */
-export function AttachmentAdder({ host, onTyped, onPaths, onFiles }: { host: Host | undefined; onTyped: (path: string, lines?: string) => Promise<string | null>; onPaths: (paths: string[]) => Promise<void>; onFiles: (files: File[]) => void }) {
+export function AttachmentAdder({ host, onTyped, onPaths, onFiles }: { host: Host | undefined; onTyped: (path: string, lines?: string) => Promise<string | null>; onPaths: (paths: string[]) => Promise<boolean>; onFiles: (files: File[]) => void }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  useDraft(open, text.trim() !== "", "an attachment's path");
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     const value = text.trim();
     if (value === "") return;
-    // A path of this machine goes through the process's check (a project's form, or the choice of a link or a copy).
+    // A path of this machine goes through the process's check (a project's form, or the choice of a link or a copy);
+    // the typed path stays in the field until it is taken, so that a refusal does not lose it.
     if (looksLikeMachinePath(value)) {
-      setText("");
-      setOpen(false);
-      await onPaths([value]);
+      if (await onPaths([value])) {
+        setText("");
+        setOpen(false);
+      }
       return;
     }
     const lined = /^(.*?):(\d+(?:-\d+)?)$/.exec(value);

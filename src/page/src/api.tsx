@@ -3,6 +3,7 @@ import type {
   BatchInput,
   BatchPayload,
   BoardPayload,
+  CardBaseInput,
   CardChangesInput,
   CardDetail,
   CardId,
@@ -15,13 +16,17 @@ import type {
   ScheduleInput,
   SchedulesPayload,
   ScheduleWritePayload,
+  UpdateInput,
   WritePayload
 } from "../../server/contract.js";
 
 /**
- * The page's calls to its process. Every write sends the `updated` the page read (expectUpdated),
- * so that a card changed meanwhile is refused (409) instead of overwritten; a refusal comes back
- * with the core's own words, which the page shows as they are.
+ * The page's calls to its process. A write that sets a part of a card (its title, its description, a
+ * field, its column) sends what the page read of that part (`base`) with the `updated` it read, so that
+ * the write is refused (409, naming the part) only when someone else changed that very part meanwhile,
+ * never because something else on the card changed. A write that only adds or removes (a tag, a
+ * relation, an attachment, a comment) overwrites nothing and sends neither. A refusal comes back with
+ * the core's own words.
  */
 export class Refused extends Error {
   public constructor(
@@ -31,7 +36,9 @@ export class Refused extends Error {
     /** The Ready check's refusal (`code` "ready"): each thing the card does not say yet. */
     public readonly missing: NonNullable<RefusalPayload["missing"]> = [],
     /** A copy into the board (`code` "attachment"): the file's size, and whether it waits on the person's confirmation. */
-    public readonly copy: { size?: number; confirm?: boolean } = {}
+    public readonly copy: { size?: number; confirm?: boolean } = {},
+    /** A stale write that gave its base: the parts someone else changed meanwhile (`description`, `fields.ask`, `column`). */
+    public readonly parts: string[] = []
   ) {
     super(message);
   }
@@ -61,10 +68,17 @@ async function call<T>(method: string, url: string, body?: unknown, raw?: Blob):
   }
   if (!response.ok) {
     const refusal = data as Partial<RefusalPayload> & { error?: string };
-    throw new Refused(response.status, refusal.refused ?? "error", refusal.message ?? refusal.error ?? `The process answered ${response.status}.`, Array.isArray(refusal.missing) ? refusal.missing : [], {
-      ...(typeof refusal.size === "number" ? { size: refusal.size } : {}),
-      ...(refusal.confirm === true ? { confirm: true } : {})
-    });
+    throw new Refused(
+      response.status,
+      refusal.refused ?? "error",
+      refusal.message ?? refusal.error ?? `The process answered ${response.status}.`,
+      Array.isArray(refusal.missing) ? refusal.missing : [],
+      {
+        ...(typeof refusal.size === "number" ? { size: refusal.size } : {}),
+        ...(refusal.confirm === true ? { confirm: true } : {})
+      },
+      Array.isArray(refusal.parts) ? refusal.parts.filter((part): part is string => typeof part === "string") : []
+    );
   }
   return data as T;
 }
@@ -75,9 +89,20 @@ export const api = {
   board: (): Promise<BoardPayload> => call("GET", "api/board"),
   /** `open`: the person opened the card, so its notifications clear. */
   card: (id: CardId, open: boolean): Promise<CardDetail> => call("GET", `${item(id)}${open ? "?open=1" : ""}`),
-  /** A change of a card; the files it attaches under the home folder are linked as `<home>/…` (the page asks for it: `rewriteHomeAttachments`). */
-  update: (id: CardId, expectUpdated: string | undefined, changes: CardChangesInput): Promise<WritePayload> =>
-    call("PUT", item(id), { expectUpdated, changes, ...(changes.addAttachments && changes.addAttachments.length > 0 ? { rewriteHomeAttachments: true } : {}) }),
+  /**
+   * A change of a card: with `base` (what the page read of each part it sets), refused only when one of
+   * those parts changed meanwhile. The files it attaches under the home folder are linked as `<home>/…`
+   * (the page asks for it: `rewriteHomeAttachments`).
+   */
+  update: (id: CardId, expectUpdated: string | undefined, changes: CardChangesInput, base?: CardBaseInput): Promise<WritePayload> => {
+    const body: UpdateInput = {
+      changes,
+      ...(expectUpdated !== undefined ? { expectUpdated } : {}),
+      ...(base !== undefined ? { base } : {}),
+      ...(changes.addAttachments && changes.addAttachments.length > 0 ? { rewriteHomeAttachments: true } : {})
+    };
+    return call("PUT", item(id), body);
+  },
   /** Paths a person gave (pasted, dropped, chosen), each as a card would keep it, and whether a file is there; nothing is written. */
   checkAttachments: (paths: string[]): Promise<AttachmentCheckPayload> => call("POST", "api/attachments/check", { paths }),
   /** A copy into the board from a file's bytes (a dropped or chosen file, with no host to read it from its path). */
@@ -86,10 +111,21 @@ export const api = {
     return call("POST", `${item(id)}/attachments/upload?${query.toString()}`, undefined, file);
   },
   create: (input: NewCardInput): Promise<WritePayload> => call("POST", "api/items", input),
-  comment: (id: CardId, body: string, expectUpdated?: string): Promise<WritePayload> => call("POST", `${item(id)}/comments`, { body, expectUpdated }),
-  /** `after`: where the card was dropped in the column, below that card or at the top (null); left out, the top. */
-  move: (id: CardId, to: string, expectUpdated?: string, comment?: string, after?: CardId | null): Promise<WritePayload> => {
-    const body: MoveInput = { to, ...(expectUpdated !== undefined ? { expectUpdated } : {}), ...(comment !== undefined ? { comment } : {}), ...(after !== undefined ? { after } : {}) };
+  /** A comment is appended: it overwrites nothing, so it is sent without the `updated` the page read. */
+  comment: (id: CardId, body: string): Promise<WritePayload> => call("POST", `${item(id)}/comments`, { body }),
+  /**
+   * `after`: where the card was dropped in the column, below that card or at the top (null); left out,
+   * the top. `column`: the column the page saw the card in; with it, the move is refused only when the
+   * card is in another column now, not when a comment or anything else arrived meanwhile.
+   */
+  move: (id: CardId, to: string, expectUpdated?: string, comment?: string, after?: CardId | null, column?: string): Promise<WritePayload> => {
+    const body: MoveInput = {
+      to,
+      ...(expectUpdated !== undefined ? { expectUpdated } : {}),
+      ...(comment !== undefined ? { comment } : {}),
+      ...(after !== undefined ? { after } : {}),
+      ...(column !== undefined ? { base: { column } } : {})
+    };
     return call("POST", `${item(id)}/move`, body);
   },
   archive: (id: CardId, expectUpdated?: string): Promise<WritePayload> => call("POST", `${item(id)}/archive`, { expectUpdated }),

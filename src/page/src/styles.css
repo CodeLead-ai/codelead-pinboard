@@ -3090,27 +3090,61 @@ select.field-input {
   line-height: 1.45;
 }
 
-.newer {
-  padding: 8px 10px;
-  border: 1px dashed var(--line-2);
+/* Someone else changed the part being edited: the other version, calmly, above the person's text (which stays). */
+.conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-left: 3px solid var(--warn);
   border-radius: 8px;
   background: var(--surface-2);
 }
 
-.newer-label {
-  color: var(--faint);
+.conflict-words {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.conflict-label {
+  color: var(--muted);
   font: 600 10.5px/1 var(--font-body);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
-.newer p {
+.conflict-text {
   max-height: 180px;
   margin: 6px 0 0;
+  padding: 6px 8px;
   overflow-y: auto;
+  border: 1px dashed var(--line-2);
+  border-radius: 6px;
+  background: var(--surface);
   color: var(--ink-2);
   font-size: 13px;
   white-space: pre-wrap;
+}
+
+.conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.conflict-ask {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.leave-lines {
+  margin: -8px 0 18px;
+  padding-left: 20px;
+  color: var(--ink-2);
 }
 
 .fields {

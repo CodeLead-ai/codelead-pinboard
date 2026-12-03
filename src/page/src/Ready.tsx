@@ -1,6 +1,6 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { BoardPayload } from "../../server/contract.js";
-import { EditableList, EditableText, GrowingText, type Save } from "./Editors.js";
+import { EditableList, EditableText, GrowingText, useDraft, type ChangedBy, type Save } from "./Editors.js";
 import { classes, columnName, FIELD_LABELS, type ReadyRefusal } from "./model.js";
 
 /**
@@ -78,8 +78,33 @@ export function readyChanges(board: BoardPayload, fields: Record<string, unknown
 }
 
 /**
+ * What "Save and move to Ready" came to: the words of a refusal (null: the card moved); the card's
+ * fields once the write of the fields went through; or the fields someone else changed meanwhile
+ * (`conflict`, nothing written), with the card's fields as read again.
+ */
+export interface ReadyAnswer {
+  words: string | null;
+  fields?: Record<string, unknown>;
+  conflict?: string[];
+}
+
+/** The draft's keys by the card's field names, and each one's words. */
+function draftKeys(board: BoardPayload): Array<[keyof ReadyDraft, string, string]> {
+  const names = board.ready.fields;
+  return [
+    ["doneWhen", names.doneWhen, "Done when"],
+    ["mayTouch", names.mayTouch, "May touch"],
+    ["limitMinutes", names.limitMinutes, "the limit in minutes"],
+    ["limitMoney", names.limitMoney, "the limit in money"]
+  ];
+}
+
+/**
  * Beside a card the Ready check refused: the words of the refusal, the three things with what the
- * card says now (the missing ones marked), "Save and move to Ready", and "Not now".
+ * card says now (the missing ones marked), "Save and move to Ready", and "Not now". The check sends
+ * only what the person changed, each with what the card said of it when the check opened (its base):
+ * a field someone else changed meanwhile is not written over without the person seeing it, and one
+ * the person did not touch is never written back.
  */
 export function ReadyCheck({
   board,
@@ -91,24 +116,52 @@ export function ReadyCheck({
   board: BoardPayload;
   fields: Record<string, unknown>;
   refusal: ReadyRefusal;
-  /** Writes the changed fields and moves the card to Ready; the refusal's words when either is refused. */
-  onSave: (changes: Record<string, unknown>) => Promise<string | null>;
+  /** Writes the changed fields (each with its base) and moves the card to Ready. */
+  onSave: (changes: Record<string, unknown>, base: Record<string, unknown>) => Promise<ReadyAnswer>;
   onDismiss: () => void;
 }) {
   const [draft, setDraft] = useState<ReadyDraft>(() => readyDraftOf(board, fields));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<Array<[string, string]> | null>(null);
+  /** What the card said when the check opened, or after its last save: what the person's changes are counted from. */
+  const start = useRef<Record<string, unknown>>(fields);
   const ready = board.ready.column ? columnName(board, board.ready.column) : "Ready";
   const missing = new Set(refusal.missing.map((gap) => gap.what));
+  useDraft(true, Object.keys(readyChanges(board, start.current, draft)).length > 0, "what the card needs for Ready");
   const set = (key: keyof ReadyDraft) => (value: string) => setDraft((previous) => ({ ...previous, [key]: value }));
   const submit = async (event?: FormEvent): Promise<void> => {
     event?.preventDefault();
     if (busy) return;
     setBusy(true);
-    const words = await onSave(readyChanges(board, fields, draft));
+    const sent = draft;
+    const changes = readyChanges(board, start.current, sent);
+    const base = Object.fromEntries(Object.keys(changes).map((name) => [name, start.current[name] ?? null]));
+    const answer = await onSave(changes, base);
     setBusy(false);
+    if (answer.conflict && answer.fields) {
+      // Someone else changed what the person changed: theirs shows here, the person's stays in the form, and the next save keeps the person's.
+      const fresh = answer.fields;
+      const changed = draftKeys(board).filter(([, name]) => answer.conflict!.includes(`fields.${name}`));
+      start.current = { ...start.current, ...Object.fromEntries(changed.map(([, name]) => [name, fresh[name] ?? null])) };
+      setConflict(changed.map(([key, , words]) => [words, readyDraftOf(board, fresh)[key]]));
+      setError(null);
+      return;
+    }
+    setConflict(null);
+    if (answer.fields) {
+      // Written: the person's changes count from the card as it is now; a field the person had not touched since the save follows the card.
+      const now = answer.fields;
+      start.current = now;
+      const shown = readyDraftOf(board, now);
+      setDraft((current) => {
+        const next = { ...current };
+        for (const [key] of draftKeys(board)) if (current[key] === sent[key]) next[key] = shown[key];
+        return next;
+      });
+    }
     // A refusal of the Ready check comes back as the card's new refusal (the words above); any other shows here.
-    setError(words !== null && words !== refusal.message ? words : null);
+    setError(answer.words !== null && answer.words !== refusal.message ? answer.words : null);
   };
   const field = (key: keyof ReadyDraft, what: string, label: string, hint: string, input: ReactNode): ReactNode => (
     <label className={classes("mini-field", "ready-field", missing.has(what) && "ready-missing")} data-testid={`ready-${key}`}>
@@ -164,6 +217,17 @@ export function ReadyCheck({
             <input className="field-input" inputMode="decimal" value={draft.limitMoney} onChange={(event) => set("limitMoney")(event.target.value)} placeholder="2.50" aria-label="Limit in money" data-testid="ready-money-input" />
           </label>
         </div>
+        {conflict ? (
+          <div className="conflict" role="status" data-testid="ready-conflict">
+            <p className="conflict-words">Someone changed {conflict.map(([words]) => words).join(" and ")} on the card while you were writing. Yours is kept above; saving again puts yours in its place.</p>
+            {conflict.map(([words, theirs]) => (
+              <div key={words} className="conflict-theirs">
+                <span className="conflict-label">Theirs: {words}</span>
+                <div className="conflict-text">{theirs.trim() === "" ? <span className="empty-words">(empty)</span> : theirs}</div>
+              </div>
+            ))}
+          </div>
+        ) : null}
         {error ? (
           <p className="refusal" role="alert">
             {error}
@@ -194,7 +258,8 @@ export function ReadyFields({
   updated,
   shownElsewhere,
   inReady,
-  onSave
+  onSave,
+  changedBy
 }: {
   board: BoardPayload;
   fields: Record<string, unknown>;
@@ -203,6 +268,8 @@ export function ReadyFields({
   shownElsewhere: string[];
   inReady: boolean;
   onSave: (name: string) => Save<unknown>;
+  /** Who changed a part last (`fields.<name>`), for the notice of a conflict. */
+  changedBy?: (part: string) => ChangedBy | undefined;
 }) {
   const names = board.ready.fields;
   const ready = board.ready.column ? columnName(board, board.ready.column) : "Ready";
@@ -213,6 +280,9 @@ export function ReadyFields({
       <EditableText
         label="done when"
         value={textOf(fields[names.doneWhen])}
+        base={fields[names.doneWhen] ?? null}
+        part={`fields.${names.doneWhen}`}
+        changedBy={changedBy?.(`fields.${names.doneWhen}`)}
         updated={updated}
         multiline
         onSave={onSave(names.doneWhen)}
@@ -227,9 +297,12 @@ export function ReadyFields({
     <EditableList
       label="may touch"
       value={listOf(fields[names.mayTouch])}
+      base={fields[names.mayTouch] ?? null}
+      part={`fields.${names.mayTouch}`}
+      changedBy={changedBy?.(`fields.${names.mayTouch}`)}
       updated={updated}
       numbered={false}
-      onSave={(items, expectUpdated) => onSave(names.mayTouch)(items.length === 0 ? null : items, expectUpdated)}
+      onSave={(items, base, expectUpdated) => onSave(names.mayTouch)(items.length === 0 ? null : items, base, expectUpdated)}
       emptyWords="Not said yet: a repository, a folder or files."
       render={(item) => <code>{item}</code>}
     />
@@ -237,7 +310,18 @@ export function ReadyFields({
   for (const name of [names.limitMinutes, names.limitMoney]) {
     rows.push([
       name,
-      <EditableText label={(FIELD_LABELS[name] ?? name).toLowerCase()} value={textOf(fields[name])} updated={updated} onSave={onSave(name)} display={<p>{textOf(fields[name])}</p>} emptyWords="—" testId={`ready-show-${name}`} />
+      <EditableText
+        label={(FIELD_LABELS[name] ?? name).toLowerCase()}
+        value={textOf(fields[name])}
+        base={fields[name] ?? null}
+        part={`fields.${name}`}
+        changedBy={changedBy?.(`fields.${name}`)}
+        updated={updated}
+        onSave={onSave(name)}
+        display={<p>{textOf(fields[name])}</p>}
+        emptyWords="—"
+        testId={`ready-show-${name}`}
+      />
     ]);
   }
   return (

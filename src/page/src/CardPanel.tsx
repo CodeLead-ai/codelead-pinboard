@@ -1,37 +1,75 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import type { BoardPayload, CardChangesInput, CardColor, CardDetail, EventItem, WritePayload } from "../../server/contract.js";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import type { BoardPayload, CardBaseInput, CardChangesInput, CardColor, CardDetail, EventItem, WritePayload } from "../../server/contract.js";
 import type { Refused } from "./api.js";
 import { AttachDialog, AttachmentAdder, AttachmentTiles, DropTarget, hostOf, PasteHint, useAttachments } from "./Attachments.js";
-import { DecidedEditor, EditableList, EditableText, GrowingText, PreviewModes, PreviewPane, SizePicker, TagEditor, usePreviewMode, type Decided } from "./Editors.js";
+import {
+  DecidedEditor,
+  DraftsContext,
+  EditableList,
+  EditableText,
+  GrowingText,
+  PreviewModes,
+  PreviewPane,
+  SizePicker,
+  TagEditor,
+  useDraft,
+  usePreviewMode,
+  type ChangedBy,
+  type Decided,
+  type DraftReport,
+  type Save,
+  type SaveAnswer
+} from "./Editors.js";
 import { ActivityIcon, ArchiveIcon, ChevronDown, ChevronLeft, CloseIcon, TypeChip } from "./icons.js";
 import { Markdown } from "./Markdown.js";
 import { ago, claimLine, classes, clock, columnName, FIELD_LABELS, hasReadyFields, isAgent, LIST_FIELDS, MARKDOWN_FIELDS, participantName, plural, readyFieldNames, RELATION_WORDS, type ReadyRefusal } from "./model.js";
-import { ReadyCheck, ReadyFields } from "./Ready.js";
+import { ReadyCheck, ReadyFields, type ReadyAnswer } from "./Ready.js";
 
 /** A decision's ask is shown at the top of its panel, not among the decision's other fields. */
 const ASK = "ask";
 
 export interface PanelActions {
-  update: (id: string, expectUpdated: string, changes: CardChangesInput) => Promise<string | null>;
+  /**
+   * A change that only adds or removes (a tag, a relation, an attachment): it overwrites nothing anyone
+   * else wrote, so it is sent without the card's `updated` and is never refused because the card
+   * changed meanwhile; the words of a refusal.
+   */
+  update: (id: string, changes: CardChangesInput) => Promise<string | null>;
+  /**
+   * A change of parts of the card (its title, its description, a field, its type…), with what the
+   * person read of each (`base`): written unless someone else changed one of those parts meanwhile
+   * (`conflict`; the card is read again first), whatever else changed on the card.
+   */
+  save: (id: string, changes: CardChangesInput, base: CardBaseInput, expectUpdated: string) => Promise<SaveAnswer>;
   /** A write of the card's attachments (a link, a copy, an upload): applied to the page, or the refusal with its code (a copy's guard, its size). */
   write: (id: string, work: () => Promise<WritePayload>) => Promise<Refused | null>;
   /** Shows a refusal of a one-click action (no editor around it to show it in). */
   say: (words: string) => void;
   /** Says what happened when it is no refusal (a file shown in its folder rather than opened). */
   tell: (words: string) => void;
-  comment: (id: string, body: string, expectUpdated: string, moveTo?: string) => Promise<string | null>;
-  move: (id: string, to: string, expectUpdated: string) => Promise<string | null>;
+  /** A comment (appended: never stale), or a comment and a move in one step from `column`, the column the person saw the card in. */
+  comment: (id: string, body: string, moveTo?: string, column?: string) => Promise<string | null>;
+  /** A move from `column`, the column the person saw the card in: refused only when the card is in another one now. */
+  move: (id: string, to: string, column: string) => Promise<string | null>;
   archive: (id: string) => void;
   /** Brings an archived card back to the board (its column), as the person. */
   unarchive: (id: string) => void;
-  /** The Ready check's "Save and move to Ready": writes the changed fields, then moves the card; the words of a refusal. */
-  makeReady: (id: string, expectUpdated: string, fields: Record<string, unknown>) => Promise<string | null>;
+  /** The Ready check's "Save and move to Ready": writes the changed fields (each with its base), then moves the card. */
+  makeReady: (id: string, fields: Record<string, unknown>, base: Record<string, unknown>) => Promise<ReadyAnswer>;
   /** Puts away the Ready check of a card ("Not now"). */
   dismissReady: (id: string) => void;
   openRelated: (id: string) => void;
   back: () => void;
   crumb: (index: number) => void;
   close: () => void;
+  /** The panel's editors that hold text not saved (each one's words), or none: the page asks once before it closes the card on them. */
+  drafts: (id: string, unsaved: string[]) => void;
+}
+
+/** The words of the parts a refusal names ("the type", "the colour", "the field size"). */
+function partWords(parts: string[]): string {
+  const words = parts.map((part) => (part === "color" ? "the colour" : part === "fields.ask" ? "the ask" : part.startsWith("fields.") ? `the field ${part.slice(7)}` : `the ${part}`));
+  return words.length <= 1 ? (words[0] ?? "it") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]!}`;
 }
 
 export interface CardPanelProps {
@@ -92,7 +130,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
   const aside = useRef<HTMLElement>(null);
   // The host's bridge (a desktop app's), read once: its preload runs before the page.
   const host = useMemo(() => hostOf(), []);
-  const attaching = useAttachments({ id, updated: detail?.card.updated, top, host, actions: { write: actions.write, say: actions.say, tell: actions.tell }, panel: aside });
+  const attaching = useAttachments({ id, top, host, actions: { write: actions.write, say: actions.say, tell: actions.tell }, panel: aside });
 
   useEffect(() => {
     if (!toThread || !detail) return;
@@ -104,16 +142,46 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
     if (top) scroller.current?.focus({ preventScroll: true });
   }, [top, id]);
 
+  // The panel's open editors (DraftsContext): the page asks before it closes the card on text not saved,
+  // and an open editor stays on screen whatever the card becomes meanwhile (another type, out of Ready).
+  const [drafts, setDrafts] = useState<Record<string, DraftReport>>({});
+  const report = useCallback((editor: string, entry: DraftReport | null) => {
+    setDrafts((previous) => {
+      const had = previous[editor];
+      if (entry === null) {
+        if (!had) return previous;
+        const { [editor]: _gone, ...rest } = previous;
+        return rest;
+      }
+      if (had && had.label === entry.label && had.dirty === entry.dirty && had.part === entry.part) return previous;
+      return { ...previous, [editor]: entry };
+    });
+  }, []);
+  const unsaved = Object.values(drafts)
+    .filter((entry) => entry.dirty)
+    .map((entry) => entry.label)
+    .join("\n");
+  const tellDrafts = useRef(actions.drafts);
+  tellDrafts.current = actions.drafts;
+  useEffect(() => {
+    tellDrafts.current(id, unsaved === "" ? [] : unsaved.split("\n"));
+  }, [id, unsaved]);
+  useEffect(() => () => tellDrafts.current(id, []), [id]);
+  const open = new Set(Object.values(drafts).flatMap((entry) => (entry.part !== undefined ? [entry.part] : [])));
+
   const card = detail?.card;
   const lastColumn = board.columns[board.columns.length - 1]?.id;
   const type = card?.type ?? "";
   const typed = board.typeFields[type] ?? [];
-  const isDecision = typed.includes(ASK);
-  const shownFields = typed.filter((name) => name !== ASK);
-  // Fields the card keeps from another type (an idea that became a task keeps its hypothesis); the Ready fields have a section of their own.
   const readyNames = readyFieldNames(board);
-  const otherFields = card ? Object.keys(card.fields).filter((name) => !typed.includes(name) && !readyNames.includes(name)) : [];
+  // An editor that is open keeps its field on screen when the card's type changes meanwhile.
+  const isDecision = typed.includes(ASK) || open.has(`fields.${ASK}`);
+  const heldFields = [...open].filter((part) => part.startsWith("fields.")).map((part) => part.slice("fields.".length)).filter((name) => name !== ASK && !typed.includes(name) && !readyNames.includes(name));
+  const shownFields = [...typed.filter((name) => name !== ASK), ...heldFields];
+  // Fields the card keeps from another type (an idea that became a task keeps its hypothesis); the Ready fields have a section of their own.
+  const otherFields = card ? Object.keys(card.fields).filter((name) => !typed.includes(name) && !readyNames.includes(name) && !heldFields.includes(name)) : [];
   const inReady = card !== undefined && board.ready.column !== undefined && card.column === board.ready.column;
+  const readyHeld = readyNames.some((name) => open.has(`fields.${name}`));
   const ask = card ? textOf(card.fields[ASK]) : "";
   const markdown = (text: string, className?: string): ReactNode => (
     <Markdown text={text} mentions={detail?.mentions} cards={cards} onOpenCard={actions.openRelated} {...(className ? { className } : {})} />
@@ -122,15 +190,38 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
   const addressing = (text: string): ReactNode => (
     <Markdown text={text} mentions={detail?.mentions} cards={cards} participants={board.participants} viewer={board.person.id} onOpenCard={actions.openRelated} />
   );
-  const saveField = (name: string) => (value: unknown, expectUpdated: string) => actions.update(id, expectUpdated, { fields: { [name]: value === "" ? null : value } });
-  /** A one-click change: its refusal, if any, goes to the message bar. */
-  const act = async (changes: CardChangesInput): Promise<void> => {
+  /** A field's save: the value (an empty one removes the field) and the field as the editor began from it (null: the card had none). */
+  const saveField =
+    (name: string): Save<unknown> =>
+    (value, base, expectUpdated) =>
+      actions.save(id, { fields: { [name]: value === "" ? null : value } }, { fields: { [name]: base ?? null } }, expectUpdated);
+  /**
+   * Who changed a part last, as the card's events say it, for the notice of a conflict. The events name
+   * a type's other fields together ("fields"), so for those (and for a change without an event) the
+   * notice says "Someone".
+   */
+  const changedBy = (part: string): ChangedBy | undefined => {
+    const name = part === `fields.${ASK}` ? ASK : part.startsWith("fields.") ? undefined : part;
+    if (!detail || name === undefined) return undefined;
+    const event = detail.activity.find((entry) => entry.kind === "item.updated" && Array.isArray(entry.data?.fields) && (entry.data.fields as unknown[]).includes(name));
+    if (!event || event.by === "unknown") return undefined;
+    return { who: event.by === board.person.id ? "You (in another window)" : event.byName, at: `at ${clock(event.at, now)}` };
+  };
+  /** A one-click change of a part (the type, the colour, a field taken off), made on what the panel shows: a refusal, or a change someone made meanwhile, goes to the message bar. */
+  const act = async (changes: CardChangesInput, base: CardBaseInput): Promise<void> => {
     if (!card) return;
-    const refused = await actions.update(id, card.updated, changes);
+    const answer = await actions.save(id, changes, base, card.updated);
+    if (answer === null) return;
+    actions.say(typeof answer === "string" ? answer : `Someone changed ${partWords(answer.conflict)} of #${id} meanwhile, so nothing was written; the card shows theirs now.`);
+  };
+  /** A one-click change that only removes (a relation, an attachment): its refusal, if any, goes to the message bar. */
+  const take = async (changes: CardChangesInput): Promise<void> => {
+    const refused = await actions.update(id, changes);
     if (refused) actions.say(refused);
   };
 
   return (
+    <DraftsContext.Provider value={report}>
     <aside
       className={classes("panel", top && "panel-top", attaching.dragging && "panel-dragging")}
       style={{ ["--below" as string]: below }}
@@ -174,7 +265,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
               <>
                 <label className="select select-small type-select" title="The card's type">
                   <TypeChip type={card.type} types={board.types} size={12} small />
-                  <select value={card.type} onChange={(event) => void act({ type: event.target.value })} aria-label="Type" data-testid="panel-type">
+                  <select value={card.type} onChange={(event) => void act({ type: event.target.value }, { type: card.type })} aria-label="Type" data-testid="panel-type">
                     {board.types.map((entry) => (
                       <option key={entry} value={entry}>
                         {entry}
@@ -185,7 +276,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                 </label>
                 <span className="panel-id">#{id}</span>
                 <label className="select select-small column-select" title="Move the card: it moves behind the panel (m)">
-                  <select value={card.column} onChange={(event) => void actions.move(id, event.target.value, card.updated)} aria-label="Column" data-testid="panel-column">
+                  <select value={card.column} onChange={(event) => void actions.move(id, event.target.value, card.column)} aria-label="Column" data-testid="panel-column">
                     {board.columns.map((column) => (
                       <option key={column.id} value={column.id}>
                         {column.name}
@@ -217,17 +308,18 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
             <TagEditor
               tags={card.tags}
               known={knownTags.filter((tag) => !card.tags.includes(tag))}
-              updated={card.updated}
-              onAdd={(tag, expectUpdated) => actions.update(id, expectUpdated, { addTags: [tag] })}
-              onRemove={(tag, expectUpdated) => actions.update(id, expectUpdated, { removeTags: [tag] })}
+              onAdd={(tag) => actions.update(id, { addTags: [tag] })}
+              onRemove={(tag) => actions.update(id, { removeTags: [tag] })}
             />
-            <ColorPicker colors={board.colors} value={card.color} onPick={(color) => act({ color })} />
+            <ColorPicker colors={board.colors} value={card.color} onPick={(color) => act({ color }, { color: card.color ?? null })} />
 
             <EditableText
               label="the title"
               value={card.title}
+              part="title"
+              changedBy={changedBy("title")}
               updated={card.updated}
-              onSave={(value, expectUpdated) => actions.update(id, expectUpdated, { title: value })}
+              onSave={(value, base, expectUpdated) => actions.save(id, { title: value }, { title: String(base) }, expectUpdated)}
               display={<h1 className="panel-title">{card.title}</h1>}
               emptyWords="No title."
               className="title-edit"
@@ -240,10 +332,13 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                 <EditableText
                   label="the ask"
                   value={ask}
+                  base={card.fields[ASK] ?? null}
+                  part={`fields.${ASK}`}
+                  changedBy={changedBy(`fields.${ASK}`)}
                   updated={card.updated}
                   multiline
                   minRows={3}
-                  onSave={(value, expectUpdated) => actions.update(id, expectUpdated, { fields: { [ASK]: value.trim() === "" ? null : value } })}
+                  onSave={(value, base, expectUpdated) => actions.save(id, { fields: { [ASK]: value.trim() === "" ? null : value } }, { fields: { [ASK]: base ?? null } }, expectUpdated)}
                   display={markdown(ask, "ask-text")}
                   preview={(draft) => markdown(draft, "ask-text")}
                   emptyWords="Ask not written yet: in one to three sentences, what is decided, the options and the recommendation."
@@ -253,14 +348,8 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
             ) : null}
 
             {readyRefusal ? (
-              <ReadyCheck
-                key={readyRefusal.message}
-                board={board}
-                fields={card.fields}
-                refusal={readyRefusal}
-                onSave={(fields) => actions.makeReady(id, card.updated, fields)}
-                onDismiss={() => actions.dismissReady(id)}
-              />
+              // No key from the refusal's words: a new refusal changes the words and the marks, never what the person typed.
+              <ReadyCheck board={board} fields={card.fields} refusal={readyRefusal} onSave={(fields, base) => actions.makeReady(id, fields, base)} onDismiss={() => actions.dismissReady(id)} />
             ) : null}
 
             <dl className="front-matter" aria-label="The card's front matter">
@@ -316,8 +405,11 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                   <EditableText
                     label="the status"
                     value={card.status ?? ""}
+                    base={card.status ?? null}
+                    part="status"
+                    changedBy={changedBy("status")}
                     updated={card.updated}
-                    onSave={(value, expectUpdated) => actions.update(id, expectUpdated, { status: value.trim() === "" ? null : value })}
+                    onSave={(value, base, expectUpdated) => actions.save(id, { status: value.trim() === "" ? null : value }, { status: typeof base === "string" ? base : null }, expectUpdated)}
                     display={<span>{card.status}</span>}
                     emptyWords="—"
                   />
@@ -361,9 +453,11 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
               <EditableText
                 label="the description"
                 value={card.description}
+                part="description"
+                changedBy={changedBy("description")}
                 updated={card.updated}
                 multiline
-                onSave={(value, expectUpdated) => actions.update(id, expectUpdated, { description: value })}
+                onSave={(value, base, expectUpdated) => actions.save(id, { description: value }, { description: String(base) }, expectUpdated)}
                 display={addressing(card.description)}
                 preview={(draft) => addressing(draft)}
                 emptyWords="No description yet."
@@ -383,6 +477,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                       editor = (
                         <DecidedEditor
                           value={decidedOf(value)}
+                          base={value ?? null}
                           options={listOf(card.fields.options)}
                           people={board.participants}
                           person={board.person.id}
@@ -398,15 +493,18 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                         />
                       );
                     } else if (name === "size") {
-                      editor = <SizePicker value={textOf(value) || undefined} updated={card.updated} onSave={saveField("size")} />;
+                      editor = <SizePicker value={textOf(value) || undefined} base={value ?? null} updated={card.updated} onSave={saveField("size")} />;
                     } else if (LIST_FIELDS.has(name)) {
                       editor = (
                         <EditableList
                           label={label.toLowerCase()}
                           value={listOf(value)}
+                          base={value ?? null}
+                          part={`fields.${name}`}
+                          changedBy={changedBy(`fields.${name}`)}
                           updated={card.updated}
                           numbered={name === "options"}
-                          onSave={(items, expectUpdated) => actions.update(id, expectUpdated, { fields: { [name]: items.length === 0 ? null : items } })}
+                          onSave={(items, base, expectUpdated) => saveField(name)(items.length === 0 ? null : items, base, expectUpdated)}
                           emptyWords={name === "options" ? "No options listed." : "Nothing landed yet."}
                           render={(item) => <Markdown text={item} mentions={detail.mentions} cards={cards} onOpenCard={actions.openRelated} className="md-inline" />}
                         />
@@ -417,6 +515,9 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                         <EditableText
                           label={label.toLowerCase()}
                           value={textOf(value)}
+                          base={value ?? null}
+                          part={`fields.${name}`}
+                          changedBy={changedBy(`fields.${name}`)}
                           updated={card.updated}
                           multiline={multiline}
                           onSave={saveField(name)}
@@ -442,7 +543,13 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                         <div className="editable-value">
                           <p className="mono">{listOf(card.fields[name]).join(" · ")}</p>
                         </div>
-                        <button type="button" className="chip-x" aria-label={`Remove the field ${name}`} title="Remove this field" onClick={() => void act({ fields: { [name]: null } })}>
+                        <button
+                          type="button"
+                          className="chip-x"
+                          aria-label={`Remove the field ${name}`}
+                          title="Remove this field"
+                          onClick={() => void act({ fields: { [name]: null } }, { fields: { [name]: card.fields[name] ?? null } })}
+                        >
                           <CloseIcon size={10} />
                         </button>
                       </div>
@@ -452,8 +559,8 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
               </Section>
             ) : null}
 
-            {!readyRefusal && (inReady || hasReadyFields(board, card.fields)) ? (
-              <ReadyFields board={board} fields={card.fields} updated={card.updated} shownElsewhere={shownFields} inReady={inReady} onSave={saveField} />
+            {(!readyRefusal && (inReady || hasReadyFields(board, card.fields))) || readyHeld ? (
+              <ReadyFields board={board} fields={card.fields} updated={card.updated} shownElsewhere={shownFields} inReady={inReady} onSave={saveField} changedBy={changedBy} />
             ) : null}
 
             <div className="panel-pair">
@@ -470,7 +577,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                       </button>
                       <span className="rel-column">{relation.archived ? "archived" : relation.column ? columnName(board, relation.column) : ""}</span>
                       {relation.own ? (
-                        <button type="button" className="chip-x" aria-label={`Remove the relation ${relation.kind} #${String(relation.to)}`} title="Remove the relation" onClick={() => void act({ removeRelations: [{ kind: relation.kind, to: relation.to }] })}>
+                        <button type="button" className="chip-x" aria-label={`Remove the relation ${relation.kind} #${String(relation.to)}`} title="Remove the relation" onClick={() => void take({ removeRelations: [{ kind: relation.kind, to: relation.to }] })}>
                           <CloseIcon size={10} />
                         </button>
                       ) : (
@@ -481,7 +588,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                     </li>
                   ))}
                 </ul>
-                <RelationAdder board={board} id={id} kinds={board.relationKinds} onAdd={(kind, to) => actions.update(id, card.updated, { addRelations: [{ kind, to }] })} />
+                <RelationAdder board={board} id={id} kinds={board.relationKinds} onAdd={(kind, to) => actions.update(id, { addRelations: [{ kind, to }] })} />
               </Section>
 
               <Section title={`Attachments (${detail.attachments.length})`} testId="panel-attachments">
@@ -489,14 +596,14 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
                   cardId={id}
                   attachments={detail.attachments}
                   host={host}
-                  onRemove={(attachment) => void act({ removeAttachments: [{ path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}) }] })}
+                  onRemove={(attachment) => void take({ removeAttachments: [{ path: attachment.path, ...(attachment.lines ? { lines: attachment.lines } : {}) }] })}
                   onCopy={(attachment) => void attaching.copyLink(attachment)}
                   say={actions.say}
                   tell={actions.tell}
                 />
                 <AttachmentAdder
                   host={host}
-                  onTyped={(path, lines) => actions.update(id, card.updated, { addAttachments: [{ path, ...(lines ? { lines } : {}) }] })}
+                  onTyped={(path, lines) => actions.update(id, { addAttachments: [{ path, ...(lines ? { lines } : {}) }] })}
                   onPaths={attaching.attachPaths}
                   onFiles={attaching.attachFiles}
                 />
@@ -551,7 +658,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
               <Reply
                 board={board}
                 column={card.column}
-                onSend={(body, moveTo) => actions.comment(id, body, card.updated, moveTo)}
+                onSend={(body, moveTo) => actions.comment(id, body, moveTo, card.column)}
                 preview={(draft) => (
                   <Markdown text={draft} mentions={detail.mentions} cards={cards} participants={board.participants} viewer={board.person.id} onOpenCard={actions.openRelated} className="comment-body" />
                 )}
@@ -577,6 +684,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
         )}
       </div>
     </aside>
+    </DraftsContext.Provider>
   );
 }
 
@@ -620,6 +728,7 @@ function Reply({
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  useDraft(text.trim() !== "", text.trim() !== "", "your comment");
   useEffect(() => {
     if (!menu) return;
     const away = (event: PointerEvent): void => {
@@ -753,6 +862,7 @@ function RelationAdder({ board, id, kinds, onAdd }: { board: BoardPayload; id: s
   const [kind, setKind] = useState("related");
   const [target, setTarget] = useState("");
   const [error, setError] = useState<string | null>(null);
+  useDraft(open, target.trim() !== "", "a related card");
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     const match = /^#?(\d+|[A-Za-z0-9][A-Za-z0-9._-]*)/.exec(target.trim());

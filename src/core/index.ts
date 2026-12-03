@@ -75,6 +75,7 @@ export {
   type BoardContext,
   type BoardOptions,
   type BoardView,
+  type CardBase,
   type CardChanges,
   type CardFilter,
   type CheckGroup,

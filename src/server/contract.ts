@@ -398,6 +398,12 @@ export interface RefusalPayload {
   size?: number;
   /** A copy into the board: true when it waits on the person's confirmation of its size (sent again with `large`). */
   confirm?: boolean;
+  /**
+   * A write that gave its base (`refused: "stale"`): the parts someone else changed since the writer
+   * read them (`title`, `description`, `status`, `type`, `color`, `fields.<name>`, `column`). Absent
+   * when the whole card was compared (a write with no base) or the file changed while it was written.
+   */
+  parts?: string[];
 }
 
 /** The stream's first message, after any events it replays. */
@@ -433,12 +439,39 @@ export interface CardChangesInput {
   fields?: Record<string, unknown>;
 }
 
+/**
+ * What a write read of the parts it sets (the core's CardBase), sent beside `expectUpdated` with
+ * PUT /api/items/:id (`base`) and a move (`base.column`). With it, the write is refused (409) only when
+ * one of those parts changed since; null: the card had none (no status, no colour, not that field).
+ * A tag, a relation or an attachment added or removed sets no part and needs none.
+ */
+export interface CardBaseInput {
+  title?: string;
+  type?: string;
+  description?: string;
+  status?: string | null;
+  color?: string | null;
+  fields?: Record<string, unknown>;
+  column?: string;
+}
+
+/** PUT /api/items/:id: the changes, and what the page read (its `updated`, and the base of each part it sets). */
+export interface UpdateInput {
+  changes: CardChangesInput;
+  expectUpdated?: string;
+  base?: CardBaseInput;
+  /** The files the change attaches under the home folder are linked as `<home>/…`. */
+  rewriteHomeAttachments?: boolean;
+}
+
 /** A move the page asks for: the column, and where in it the card was dropped (below `after`, or at the top: null). */
 export interface MoveInput {
   to: string;
   expectUpdated?: string;
   comment?: string;
   after?: CardId | null;
+  /** The column the page saw the card in: the move is refused only when the card is in another one now. */
+  base?: { column: string };
 }
 
 export interface NewCardInput {

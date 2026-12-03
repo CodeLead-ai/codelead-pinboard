@@ -51,6 +51,7 @@ import {
   type ScheduleRun,
   type BoardContext,
   type BulkOperation,
+  type CardBase,
   type CardChanges,
   type CardId,
   type NewCardInput,
@@ -449,6 +450,33 @@ function fieldsOf(value: unknown): Record<string, YamlValue | null> | undefined 
   return fields;
 }
 
+/**
+ * A write's `base` (the core's CardBase): what the page read of each part it sets. Absent: none, and
+ * the write's `expectUpdated` checks the whole card, as before. A status or a colour may be null (the
+ * card had none), and so may a field (the card did not have it).
+ */
+function baseOf(body: Body): CardBase | undefined {
+  const raw = body.base;
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw usage("Refused: base must map each part the write sets to its value as it was read; nothing was written.");
+  const input = raw as Body;
+  const base: CardBase = {};
+  for (const key of ["title", "type", "description", "column"] as const) {
+    const value = optionalText(input, key, `base.${key}`);
+    if (value !== undefined) base[key] = value;
+  }
+  for (const key of ["status", "color"] as const) {
+    if (input[key] === null) base[key] = null;
+    else {
+      const value = optionalText(input, key, `base.${key}`);
+      if (value !== undefined) base[key] = value;
+    }
+  }
+  const fields = fieldsOf(input.fields);
+  if (fields) base.fields = fields;
+  return base;
+}
+
 function newCardOf(body: Body): NewCardInput {
   const description = optionalText(body, "description", "the description");
   const column = optionalText(body, "column", "the column");
@@ -668,11 +696,14 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
         const changes = changesOf(body);
         const copies = copiesOf(body.changes as Body, placesOf(editor(), ctx.home, projects(), ctx.dir));
         if (copies) changes.copyAttachments = copies;
+        // What the page read of the parts it sets: with it, only a change of those parts since makes the write stale.
+        const base = baseOf(body);
         return written(
           updateCard(ctx, cardIdOf(match[1]!), {
             as: person(),
             changes,
             ...(expectUpdated !== undefined ? { expectUpdated } : {}),
+            ...(base !== undefined ? { base } : {}),
             ...(body.rewriteHomeAttachments === true ? { rewriteHomeAttachments: true } : {})
           })
         );
@@ -713,13 +744,16 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
         const expectUpdated = optionalText(body, "expectUpdated", "expectUpdated");
         const comment = optionalText(body, "comment", "the comment");
         const after = placeOf(body);
+        // The column the page saw the card in: with it, only another move since makes this one stale.
+        const base = baseOf(body);
         return written(
           moveCard(ctx, cardIdOf(match[1]!), {
             as: person(),
             to: requiredText(body, "to", "column to move the card to (to)"),
             ...(comment !== undefined && comment.trim() !== "" ? { comment } : {}),
             ...(expectUpdated !== undefined ? { expectUpdated } : {}),
-            ...(after !== undefined ? { after } : {})
+            ...(after !== undefined ? { after } : {}),
+            ...(base !== undefined ? { base: base.column !== undefined ? { column: base.column } : {} } : {})
           })
         );
       }
@@ -925,7 +959,8 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             ...(details.card !== undefined ? { card: details.card as CardId } : {}),
             ...missingOf(details),
             ...(typeof details.size === "number" ? { size: details.size } : {}),
-            ...(details.confirm === true ? { confirm: true } : {})
+            ...(details.confirm === true ? { confirm: true } : {}),
+            ...(Array.isArray(details.parts) && details.parts.every((part) => typeof part === "string") ? { parts: details.parts as string[] } : {})
           }
         : {})
     };

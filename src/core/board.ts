@@ -40,7 +40,7 @@ import { addressedTo, appendEvents, decisionOf, eventsPath, excerpt, readEvents,
 import { LOCK_FILE, withBoardLock, writeFileAtomic } from "./files.js";
 import { findUnsafe, PRIVATE_NAMES_FILE, readPrivateNames, refuseUnsafe, rewritePaths, unsafeWords, type GuardScope } from "./guard.js";
 import type { SanitizerFactory } from "./sanitize.js";
-import { checkedAsk, checkedDecided, decisionProblems, readDecision, requireCardColor, type DecisionWriter } from "./marks.js";
+import { cardColorOf, checkedAsk, checkedDecided, decisionProblems, readDecision, requireCardColor, type DecisionWriter } from "./marks.js";
 import { mentionsIn } from "./mentions.js";
 import {
   checkedLimit,
@@ -113,6 +113,9 @@ import { sameValue, type YamlMap, type YamlValue } from "./yaml.js";
  *   changes what it says it may do; the person's move out of In progress, or archive, ends it.
  * - A write that names the `updated` it read is refused when the card's `updated` differs (a
  *   stale write), and every write is refused when the card's file changed while it was written.
+ *   A write that also gives its base (`CardBase`: what it read of each part it sets) is refused only
+ *   when one of those parts changed since; a tag, a relation or an attachment added or removed sets
+ *   no part and needs no base (`requireFreshParts`).
  * - No text holding a secret, a path of this machine or a private name is written (guard.ts). A
  *   path under the repository or the workspace is first rewritten as a card cites it (its path in
  *   the repository, or `<repository>:<path>`), and the write's event lists each rewrite
@@ -519,6 +522,85 @@ function requireFresh(card: Card, expectUpdated: string | undefined): void {
   if (expectUpdated !== undefined && card.updated !== expectUpdated) {
     throw new BoardRefusal("stale", `Refused: card #${card.id} changed since it was read (its updated is ${card.updated}; the write expected ${expectUpdated}); nothing was written. Read the card again and redo the change.`);
   }
+}
+
+/**
+ * What a writer read of the parts of a card its write sets: the write's base. Each part is named as
+ * `CardChanges` names it (a field by its name under `fields`; a move's `column`), with the value it had
+ * when the writer read the card; null: the card had none (no status, no colour, not that field).
+ */
+export interface CardBase {
+  title?: string;
+  type?: string;
+  description?: string;
+  status?: string | null;
+  color?: string | null;
+  fields?: Record<string, YamlValue | null>;
+  /** A move's: the column the card was in. */
+  column?: string;
+}
+
+/** One part a write sets: its name (`title`, `fields.ask`, `column`), its words, and whether the card still holds the base given for it (undefined: no base was given for it). */
+interface PartRead {
+  name: string;
+  words: string;
+  same: boolean | undefined;
+}
+
+/** A status or a colour as a part compares it: none (null) for no value, an empty text or "none". */
+function noneOr(text: string | null | undefined): string | null {
+  return text === undefined || text === null || text.trim() === "" ? null : text.trim();
+}
+
+function colorKey(text: string | null | undefined): string | null {
+  const given = noneOr(text);
+  if (given === null || given.toLowerCase() === "none") return null;
+  return cardColorOf(given) ?? given.toLowerCase();
+}
+
+/**
+ * The parts an update sets, each against its base: the title, the type, the description, the status,
+ * the colour and each field it names. A set change (a tag, a relation, an attachment added or
+ * removed, a copy) sets no part: it writes over nothing anyone else wrote.
+ */
+function partsRead(card: Card, changes: CardChanges, base: CardBase): PartRead[] {
+  const parts: PartRead[] = [];
+  const read = (name: string, words: string, given: boolean, same: () => boolean): void => {
+    parts.push({ name, words, same: given ? same() : undefined });
+  };
+  if (changes.title !== undefined) read("title", "the title", base.title !== undefined, () => card.title === base.title);
+  if (changes.type !== undefined) read("type", "the type", base.type !== undefined, () => card.type === base.type);
+  if (changes.description !== undefined) {
+    read("description", "the description", base.description !== undefined, () => card.description === base.description || normalizeBody(card.description) === normalizeBody(base.description!));
+  }
+  if (changes.status !== undefined) read("status", "the status", base.status !== undefined, () => noneOr(card.status) === noneOr(base.status));
+  if (changes.color !== undefined) read("color", "the colour", base.color !== undefined, () => colorKey(card.color) === colorKey(base.color));
+  for (const key of Object.keys(changes.fields ?? {})) {
+    const given = base.fields !== undefined && Object.prototype.hasOwnProperty.call(base.fields, key) && base.fields[key] !== undefined;
+    const now = Object.prototype.hasOwnProperty.call(card.fields, key) ? card.fields[key]! : null;
+    read(`fields.${key}`, key === ASK_FIELD ? "the ask" : `the field ${key}`, given, () => sameValue(now, base.fields![key] ?? null));
+  }
+  return parts;
+}
+
+/**
+ * The rule of freshness for a write that gives its base (`CardBase`): the card's `updated` no longer
+ * decides alone, since any other write moves it (a comment, an attachment, a move). The write is
+ * refused (`stale`, with `details.parts` naming them) only when a part it sets no longer holds the base
+ * given for it: someone else changed that very part since the writer read it. A part set with no base
+ * falls back to the whole card, as a write without a base does: refused when the card's `updated` is not
+ * `expectUpdated` (when given). A write that sets no part at all (set changes only) passes.
+ */
+function requireFreshParts(card: Card, expectUpdated: string | undefined, parts: PartRead[]): void {
+  if (parts.some((part) => part.same === undefined)) requireFresh(card, expectUpdated);
+  const changed = parts.filter((part) => part.same === false);
+  if (changed.length === 0) return;
+  const words = changed.map((part) => part.words);
+  const named = words.length === 1 ? words[0]! : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]!}`;
+  const times = expectUpdated !== undefined && expectUpdated !== card.updated ? ` (its updated is ${card.updated}; the write expected ${expectUpdated})` : "";
+  throw new BoardRefusal("stale", `Refused: ${named} of card #${card.id} changed since it was read${times}; nothing was written. Read the card again and redo the change.`, {
+    parts: changed.map((part) => part.name)
+  });
 }
 
 function requireRelationKind(kind: string): void {
@@ -1152,13 +1234,20 @@ export function addComment(ctx: BoardContext, id: CardId, input: { as: string; b
  * `Landed:` (what AGENTS.md teaches for work that is done) and the card's type has a `landed` field
  * (a task), the words after `Landed:` on that line become one more entry of the field, with an
  * `item.updated` event that says so (`data.landed`). An entry already there is not written twice.
+ *
+ * `base.column`: the column the writer saw the card in. With it, the move is refused as stale only
+ * when the card is in another column now (someone moved it meanwhile), not when anything else on it
+ * changed (a comment, an attachment); the comment needs no base (`requireFreshParts`).
  */
 export function moveCard(
   ctx: BoardContext,
   id: CardId,
-  input: { as: string; to: string; expectUpdated?: string; comment?: string; after?: CardId | null; rewriteHomePaths?: boolean }
+  input: { as: string; to: string; expectUpdated?: string; comment?: string; after?: CardId | null; rewriteHomePaths?: boolean; base?: Pick<CardBase, "column"> }
 ): WriteResult {
-  return changeCard(ctx, id, input.as, input.expectUpdated, (card, config, participant, at, cards) => {
+  return changeCard(ctx, id, input.as, input.base === undefined ? input.expectUpdated : undefined, (card, config, participant, at, cards) => {
+    if (input.base !== undefined) {
+      requireFreshParts(card, input.expectUpdated, [{ name: "column", words: "the column", same: input.base.column === undefined ? undefined : card.column === input.base.column }]);
+    }
     const column = requireColumn(config, input.to);
     requireMayEnter(config, participant, column, "move a card into");
     // Ready (ready.ts): an agent moves no card out of it (the board gives it one: take); a card goes into it only when it can be worked alone.
@@ -1280,14 +1369,19 @@ export interface CardChanges {
  * workspace is linked as `<home>/<path>` (the page asks for it for the files it attaches); a path of
  * this machine outside the workspace and the home folder is refused. Each attachment removed gets
  * its `attachment.removed`.
+ *
+ * `base`: what the writer read of each part it sets (`CardBase`). With it, the write is refused as
+ * stale only when one of those parts changed since (`details.parts` names them), not when the card's
+ * `updated` moved for another part; without it, `expectUpdated` checks the whole card, as it always did.
  */
 export function updateCard(
   ctx: BoardContext,
   id: CardId,
-  input: { as: string; changes: CardChanges; expectUpdated?: string; rewriteHomePaths?: boolean; rewriteHomeAttachments?: boolean }
+  input: { as: string; changes: CardChanges; expectUpdated?: string; rewriteHomePaths?: boolean; rewriteHomeAttachments?: boolean; base?: CardBase }
 ): WriteResult {
-  return changeCard(ctx, id, input.as, input.expectUpdated, (card, config, participant, at, cards) => {
+  return changeCard(ctx, id, input.as, input.base === undefined ? input.expectUpdated : undefined, (card, config, participant, at, cards) => {
     const { changes } = input;
+    if (input.base !== undefined) requireFreshParts(card, input.expectUpdated, partsRead(card, changes, input.base));
     // The decision is the person's: an agent's write that gives one (set, changed, even as it was) or removes the card's is refused.
     if (participant.kind === "agent" && changes.fields && Object.prototype.hasOwnProperty.call(changes.fields, DECIDED_FIELD)) {
       if (givesDecision(changes.fields[DECIDED_FIELD]) || decisionData(card.fields[DECIDED_FIELD]) !== null) refuseAgentDecision(participant);

@@ -99,7 +99,7 @@ describe.skipIf(!browser)("the For CodeLead tag on the page", () => {
     await page.keyboard.press("Escape");
   });
 
-  it("shows a refused toggle and keeps the card's latest tags", async () => {
+  it("sends to CodeLead though the card changed meanwhile (a tag overwrites nothing); a refused toggle says so and keeps the card's tags", async () => {
     await tile(8).click();
     const panel = page.getByTestId("panel");
     await panel.getByTestId("panel-title").waitFor();
@@ -108,14 +108,26 @@ describe.skipIf(!browser)("the For CodeLead tag on the page", () => {
     await page.route("**/api/items/8", async (route) => {
       if (route.request().method() === "PUT") {
         // Another write meanwhile, a minute later: times are whole seconds, and a write in the same second as the
-        // previous test's would leave `updated` as the page read it, so the page's write would not be stale.
+        // previous test's would leave `updated` as the page read it.
         updateCard({ ...ctx, now: () => new Date(Date.now() + 60_000) }, 8, { as: "person", changes: { addTags: ["area:review"] } });
       }
       await route.continue();
     });
     await send.click();
-    await expect.poll(() => panel.locator(".refusal").count()).toBeGreaterThan(0);
-    expect(readBoard(ctx).cards.find((entry) => entry.id === 8)?.tags).toEqual(["area:cache", "area:review"]);
+    const takeBack = panel.getByRole("button", { name: "Take back from CodeLead", exact: true });
+    await takeBack.waitFor();
+    expect(await panel.locator(".refusal").count()).toBe(0);
+    expect(readBoard(ctx).cards.find((entry) => entry.id === 8)?.tags).toEqual(["area:cache", "area:review", "for:codelead"]);
+    await page.unroute("**/api/items/8");
+    // A toggle the board refuses (another writer holds it): the words show, and the card keeps its tags.
+    await page.route("**/api/items/8", (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ refused: "busy", message: "Refused: another writer holds the board; nothing was written. Retry." }) })
+        : route.continue()
+    );
+    await takeBack.click();
+    await expect.poll(() => panel.locator(".refusal").textContent()).toBe("Refused: another writer holds the board; nothing was written. Retry.");
+    expect(readBoard(ctx).cards.find((entry) => entry.id === 8)?.tags).toEqual(["area:cache", "area:review", "for:codelead"]);
     await page.unroute("**/api/items/8");
   });
 });
