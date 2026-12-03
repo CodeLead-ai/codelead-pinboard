@@ -23,7 +23,7 @@ import { backdropText, columnEdge } from "./appearance.mjs";
 import { BoardView } from "./Board.js";
 import { BulkBar } from "./BulkBar.js";
 import { CardPanel, type PanelActions } from "./CardPanel.js";
-import type { SaveAnswer } from "./Editors.js";
+import { samePart, type SaveAnswer } from "./Editors.js";
 import { FilterBar } from "./FilterBar.js";
 import { cardAbove, classes, columnCards, columnName, keyOf, matches, onBoard, rankFor, readFilter, readStack, writeQuery, type Filter, type ReadyRefusal } from "./model.js";
 import { inProject, NO_PROJECT, projectEntries, projectTags, readProject } from "./projects.mjs";
@@ -147,6 +147,25 @@ function applyCardMessage(board: BoardPayload | null, message: CardMessage): Boa
   if (message.card && !message.removed) return withCard(board, message.card);
   const key = keyOf(message.id);
   return { ...board, cards: board.cards.filter((card) => keyOf(card.id) !== key) };
+}
+
+/**
+ * The parts of a save's base that the card, as read again, no longer holds (`description`,
+ * `fields.ask`…). After a refusal that names no part (the card's file changed while it was written,
+ * or a process that does not compare parts), the page compares them itself before it sends the save
+ * again: a part someone else changed is a conflict, never written over without the person seeing it.
+ */
+function partsChanged(card: CardDetail["card"], base: CardBaseInput): string[] {
+  const none = (text: string | null | undefined): string | null => (text === undefined || text === null || text.trim() === "" ? null : text.trim());
+  const changed: string[] = [];
+  if (base.title !== undefined && card.title !== base.title) changed.push("title");
+  if (base.type !== undefined && card.type !== base.type) changed.push("type");
+  if (base.description !== undefined && card.description !== base.description) changed.push("description");
+  if (base.status !== undefined && none(card.status) !== none(base.status)) changed.push("status");
+  if (base.color !== undefined && none(card.color)?.toLowerCase() !== none(base.color)?.toLowerCase()) changed.push("color");
+  if (base.column !== undefined && card.column !== base.column) changed.push("column");
+  for (const [name, value] of Object.entries(base.fields ?? {})) if (!samePart(card.fields[name], value)) changed.push(`fields.${name}`);
+  return changed;
 }
 
 type Message = { text: string; tone: "info" | "refusal"; undo?: () => void };
@@ -743,9 +762,10 @@ export function App() {
       /**
        * A part of the card saved with what the person read of it: written, whatever else changed on the
        * card meanwhile. Refused with the parts named, someone else changed that very part: the card is
-       * read again and the editor shows both versions (a conflict). Refused with no part named, the card's
-       * file changed while it was written: read again and sent again, without a word, at most three times
-       * in a row. Any other refusal comes back in its words.
+       * read again and the editor shows both versions (a conflict). Refused with no part named (the
+       * card's file changed while it was written): read again; a part of the base the card no longer
+       * holds is a conflict too, and otherwise the same save is sent again, without a word, at most
+       * three times in a row. Any other refusal comes back in its words.
        */
       save: async (key: string, changes: CardChangesInput, base: CardBaseInput, expectUpdated: string): Promise<SaveAnswer> => {
         let expect = expectUpdated;
@@ -758,6 +778,8 @@ export function App() {
             const fresh = await loadDetail(key, false);
             if (error.parts.length > 0) return { conflict: error.parts };
             if (sentAgain >= 3 || !fresh) return `${error.message} The page has read it again.`;
+            const changed = partsChanged(fresh.card, base);
+            if (changed.length > 0) return { conflict: changed };
             expect = fresh.card.updated;
           }
         }

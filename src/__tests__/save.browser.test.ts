@@ -287,7 +287,7 @@ describe.skipIf(!browser)("saving on the page while the card changes", () => {
     await closeAll();
   });
 
-  it("sends a save again, without a word, when the card's file changed while it was written (a refusal that names no part); three times at most", async () => {
+  it("sends a save again, without a word, when the card's file changed while it was written (a refusal that names no part), three times at most, unless the part itself changed", async () => {
     const id = card("Retry the save");
     await open(id, "Retry the save");
     const race = { status: 409, contentType: "application/json", body: JSON.stringify({ refused: "stale", message: `Refused: items/${String(id).padStart(4, "0")}-retry-the-save.md changed while it was being written; nothing was written. Read the card again and redo the change.` }) };
@@ -318,6 +318,23 @@ describe.skipIf(!browser)("saving on the page while the card changes", () => {
     await expect.poll(() => panel().locator(".refusal").textContent()).toMatch(/changed while it was being written; nothing was written\. .* The page has read it again\.$/);
     expect(puts).toBe(4);
     expect(await panel().getByLabel("the title").inputValue()).toBe("Retry the save, in vain");
+    await page.unroute(writes);
+    await panel().getByRole("button", { name: "Cancel" }).click();
+    // Refused naming no part while someone did change the title: the page compares what it read again and sends nothing over it.
+    puts = 0;
+    await page.route(writes, async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      puts += 1;
+      updateCard({ ...ctx, now: () => new Date(Date.now() + 60_000) }, id, { as: "claude", changes: { title: "Retry the save, the agent's way" } });
+      return route.fulfill(race);
+    });
+    await panel().getByRole("button", { name: "Edit the title" }).click();
+    await panel().getByLabel("the title").fill("Retry the save, mine");
+    await panel().getByRole("button", { name: "Save" }).click();
+    await panel().getByTestId("conflict").waitFor();
+    expect(await panel().getByTestId("conflict-theirs").textContent()).toBe("Retry the save, the agent's way");
+    expect(puts).toBe(1);
+    expect(getCard(ctx, id).card.title).toBe("Retry the save, the agent's way");
     await page.unroute(writes);
     await closeAll();
   });
