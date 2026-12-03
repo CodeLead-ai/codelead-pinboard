@@ -709,7 +709,7 @@ export function AttachmentAdder({ host, onTyped, onPaths, onFiles }: { host: Hos
             }
           }}
         >
-          <input className="field-input" value={text} onChange={(event) => setText(event.target.value)} placeholder="docs/plan.md:40-60, repository:path, or a file's full path" autoFocus aria-label="The file to attach" data-testid="attach-path" />
+          <input className="field-input" value={text} onChange={(event) => setText(event.target.value)} placeholder="docs/plan.md:40-60 or a full path" title="A path in the repository (docs/plan.md:40-60), repository:path, or a file's full path" autoFocus aria-label="The file to attach" data-testid="attach-path" />
           <button type="submit" className="secondary small">
             Attach
           </button>
