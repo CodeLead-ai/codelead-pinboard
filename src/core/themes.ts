@@ -25,7 +25,7 @@ export const THEMES: readonly ThemeInfo[] = [
   { id: "linen", name: "Linen", mode: "light", group: "light", font: "Charter", about: "warm sand, brown ink, terracotta, a serif" },
   { id: "frost", name: "Frost", mode: "light", group: "light", font: "Trebuchet MS", about: "bright icy cyan, white cards, teal" },
   { id: "sage", name: "Sage", mode: "light", group: "light", font: "Verdana", about: "dim grey-green, low glare, forest green" },
-  { id: "navy", name: "Navy", mode: "dark", group: "dark", font: "IBM Plex Sans", about: "the run report's navy, a blue accent: the first dark theme" },
+  { id: "navy", name: "Navy", mode: "dark", group: "dark", font: "IBM Plex Sans", about: "deep navy, a blue accent: the first dark theme" },
   { id: "pitch", name: "Pitch", mode: "dark", group: "dark", font: "Tahoma", about: "true black, flat, fuchsia" },
   { id: "dusk", name: "Dusk", mode: "dark", group: "dark", font: "Seravek", about: "mid slate, lighter cards, periwinkle" },
   { id: "ember", name: "Ember", mode: "dark", group: "dark", font: "Iowan Old Style", about: "warm brown-black, orange-red, a serif" },
