@@ -1315,7 +1315,8 @@ kbd {
 /* The mark itself (not the icons of the project selector beside it). */
 .brand > svg {
   flex: none;
-  border-radius: 50%;
+  /* The mark is a rounded square (the app icon's shape): the ring follows it. */
+  border-radius: 23%;
   box-shadow: 0 0 0 1px var(--brand-ring);
 }
 

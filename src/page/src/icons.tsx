@@ -309,23 +309,41 @@ export const RevealIcon = (props: IconProps) => (
 );
 
 /**
- * The publisher's mark (navy disc, the C in the blue to cyan gradient, the L in white), as the run
- * report draws it. Beside the word Pinboard in the top bar, it is a picture only: a screen reader
- * reads the word, not the mark.
+ * Pinboard's mark: white square brackets holding a small board (three columns of cards, one card in the
+ * blue to cyan accent), on a navy rounded square. The same drawing as the desktop app's icon. Beside the
+ * word Pinboard in the top bar, it is a picture only: a screen reader reads the word, not the mark.
  */
 export function BrandMark({ size = 26 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+    <svg width={size} height={size} viewBox="100 100 824 824" aria-hidden="true" focusable="false">
       <defs>
+        <linearGradient id="pinboard-mark-ground" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#0b1730" />
+          <stop offset="1" stopColor="#050b17" />
+        </linearGradient>
         <linearGradient id="pinboard-mark" x1="0" y1="1" x2="1" y2="0">
           <stop offset="0" stopColor="#1E5EFF" />
           <stop offset="1" stopColor="#4FD0FF" />
         </linearGradient>
       </defs>
-      <circle cx="50" cy="50" r="49" fill="#050B17" />
-      <path d="M62 30 A26 26 0 1 0 62 70" fill="none" stroke="url(#pinboard-mark)" strokeWidth="12" />
-      <path d="M56 24 L68 24 L68 66 L88 66 L88 76 L56 76 Z" fill="#F4F7FB" />
-      <rect x="36" y="53" width="12" height="4" rx="2" fill="#4FD0FF" />
+      <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#pinboard-mark-ground)" />
+      <g fill="none" stroke="#f4f7fb" strokeWidth="80" strokeLinejoin="miter">
+        <path d="M 356 256 H 252 V 768 H 356" />
+        <path d="M 668 256 H 772 V 768 H 668" />
+      </g>
+      <g fill="#f4f7fb" fillOpacity="0.12">
+        <rect x="318" y="318" width="116" height="388" rx="26" />
+        <rect x="454" y="318" width="116" height="388" rx="26" />
+        <rect x="590" y="318" width="116" height="388" rx="26" />
+      </g>
+      <g fill="#f4f7fb" fillOpacity="0.6">
+        <rect x="330" y="330" width="92" height="84" rx="16" />
+        <rect x="330" y="430" width="92" height="84" rx="16" />
+        <rect x="330" y="530" width="92" height="84" rx="16" />
+        <rect x="466" y="430" width="92" height="84" rx="16" />
+        <rect x="602" y="330" width="92" height="84" rx="16" />
+      </g>
+      <rect x="466" y="330" width="92" height="84" rx="16" fill="url(#pinboard-mark)" />
     </svg>
   );
 }
