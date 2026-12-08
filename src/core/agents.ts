@@ -2,43 +2,55 @@ import { agentColumns, intervalMinutes } from "./boardConfig.js";
 import { dispatchOf } from "./claim.js";
 import { PRIVATE_NAMES_FILE } from "./guard.js";
 import { DONE_WHEN_FIELD, LIMIT_MINUTES_FIELD, LIMIT_MONEY_FIELD, MAY_TOUCH_FIELD, READY_COLUMN_ID, READY_TAKEN_INTO, readyColumnOf } from "./ready.js";
-import { EVENT_KINDS, type BoardConfig } from "./types.js";
+import { CODELEAD_PARTICIPANT_ID, EVENT_KINDS, PACKAGE_COMMAND, type BoardConfig } from "./types.js";
 
 /** How AGENTS.md names the board's commands. */
 export interface GuideOptions {
   /**
    * The words a person types for the board's commands, as the program that writes the guide gives
-   * them: `pinboard` (the package's own bin) when not given, or a host's, as `codelead board`.
+   * them: `pinboard` (the package's own bin) when not given, or a host's, as `acme board`.
    */
   command?: string;
 }
 
-/** The package's own bin: the guide's commands when no program names its own. */
-const PACKAGE_COMMAND = "pinboard";
 /** CodeLead's words for the commands, which every guide written before the command was a parameter says. */
 const CODELEAD_COMMAND = "codelead board";
 
 /**
+ * The sentence on the same commands under another program's name:
+ * - `when-there`: the guide's text now. Under `pinboard`, said only on a board CodeLead takes part in
+ *   (the other name is CodeLead's, and a board without it has no other); under a host's command, the
+ *   other name is `pinboard`, always said.
+ * - `always`: the text before, which said it under `pinboard` on every board.
+ * - `none`: the text from before the command was a parameter.
+ */
+type OtherName = "when-there" | "always" | "none";
+
+/**
  * AGENTS.md: the conventions any agent follows to take part, written so that an agent that has
- * never seen CodeLead can (design section 2.5). The columns, the agent's columns and the interval
+ * never seen a board can (design section 2.5). The columns, the agent's columns and the interval
  * come from the board's own board.json, so the text stays true for any board. The commands are the
  * ones of the program that writes it (`options.command`: `pinboard` when not given), and the text
- * says once that the same commands may be there under the other name.
+ * says once that the same commands may be there under the other name, where there is one.
  */
 export function agentsGuide(config: BoardConfig, options: GuideOptions = {}): string {
-  return guideText(config, options.command ?? PACKAGE_COMMAND, true);
+  return guideText(config, options.command ?? PACKAGE_COMMAND, "when-there");
 }
 
 /**
  * True when `text` is a guide this package wrote for the board as `config` says, so a program may
  * write it again without losing someone's words: under the command of `options` (`pinboard` when not
- * given), under `pinboard` or `codelead board`, or as the package wrote it before the command was a
- * parameter (`codelead board`, without the sentence on the other name). Compare text whose line
- * endings are `\n`.
+ * given), under `pinboard` or `codelead board`, with the sentence on the other name as now or as
+ * before (said on every board), or as the package wrote it before the command was a parameter
+ * (`codelead board`, without that sentence). Compare text whose line endings are `\n`.
  */
 export function isPackageGuide(text: string, config: BoardConfig, options: GuideOptions = {}): boolean {
   const commands = [...new Set([options.command ?? PACKAGE_COMMAND, PACKAGE_COMMAND, CODELEAD_COMMAND])];
-  return EDITIONS.some((edition) => commands.some((command) => text === guideText(config, command, true, edition)) || text === guideText(config, CODELEAD_COMMAND, false, edition));
+  return EDITIONS.some(
+    (edition) =>
+      commands.some((command) => text === guideText(config, command, "when-there", edition) || text === guideText(config, command, "always", edition)) ||
+      text === guideText(config, CODELEAD_COMMAND, "none", edition)
+  );
 }
 
 /**
@@ -56,8 +68,13 @@ function programOf(command: string): string {
   return "it";
 }
 
-/** The guide, its commands written as `command`; `otherName`: with the sentence on the other name (the text since it has one). */
-function guideText(config: BoardConfig, command: string, otherName: boolean, edition: Edition = "now"): string {
+/** Whether CodeLead takes part in the board (the participant `codelead`, an agent), or the board has CodeLead's old queue column. */
+function codeleadOn(config: BoardConfig): boolean {
+  return config.columns.some((column) => column.id === "queued") || config.participants.some((participant) => participant.id === CODELEAD_PARTICIPANT_ID && participant.kind === "agent");
+}
+
+/** The guide, its commands written as `command`; `otherName`: when it says the sentence on the other name (OtherName). */
+function guideText(config: BoardConfig, command: string, otherName: OtherName, edition: Edition = "now"): string {
   const kinds = edition === "now" ? EVENT_KINDS : EVENT_KINDS.filter((kind) => kind !== "attachment.removed");
   // Copies in the board (attachments.ts): the folder, and how a card names a file it links to.
   const copies =
@@ -86,8 +103,9 @@ function guideText(config: BoardConfig, command: string, otherName: boolean, edi
   // Where the cards of a conversation land: the first column, and the backlog when the board has one.
   const backlog = config.columns.find((column) => column.id === "backlog")?.name;
   const intake = list([...new Set([first, ...(backlog !== undefined ? [backlog] : [])])], "or");
-  // The same commands under another program's name: the package's own bin, or CodeLead's for a board the bin made.
-  const other = otherName ? `\nThe same commands may be installed under another program's name, as \`${command === PACKAGE_COMMAND ? CODELEAD_COMMAND : PACKAGE_COMMAND} …\`: when one name is not found, try the other.` : "";
+  // The same commands under another program's name: the package's own bin, or CodeLead's for a board the bin made that CodeLead takes part in.
+  const said = otherName === "always" || (otherName === "when-there" && (command !== PACKAGE_COMMAND || codeleadOn(config)));
+  const other = said ? `\nThe same commands may be installed under another program's name, as \`${command === PACKAGE_COMMAND ? CODELEAD_COMMAND : PACKAGE_COMMAND} …\`: when one name is not found, try the other.` : "";
   return wrapLong(`# Pinboard: how an agent takes part
 
 This folder is a board shared by a person and their coding agents. The files are the board:
@@ -176,7 +194,7 @@ function listOf(items: string[], last = "and"): string {
 /** Guidance for a board CodeLead joined, including boards with only the legacy queue column. */
 function codeleadSection(config: BoardConfig): string {
   const queue = config.columns.find((column) => column.id === "queued");
-  if (!queue && !config.participants.some((participant) => participant.id === "codelead" && participant.kind === "agent")) return "";
+  if (!codeleadOn(config)) return "";
   const backlog = config.columns.find((column) => column.id === "backlog")?.name ?? "Backlog";
   const excluded = ["in-progress", "for-review", "done"].map((id) => config.columns.find((column) => column.id === id)?.name).filter((name): name is string => name !== undefined);
   const notTaken = excluded.length < 2 ? excluded.join("") : `${excluded.slice(0, -1).join(", ")} or ${excluded[excluded.length - 1]}`;

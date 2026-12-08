@@ -161,6 +161,8 @@ export interface BoardPayload {
   editor: EditorInfo;
   checkMinutes: number;
   ready: ReadyInfo;
+  /** The words a person types for the board's commands (`pinboard`, or a host's), for what the page says to run (`pinboard validate`). */
+  command: string;
 }
 
 /** One event as a line the person reads: who did what, when, on which card. */

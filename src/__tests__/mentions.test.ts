@@ -63,7 +63,7 @@ interface TestBoard {
 async function newBoard(participants: Participant[] = PEOPLE): Promise<TestBoard> {
   const root = await temporary("pinboard-mentions-");
   fs.mkdirSync(path.join(root, ".git"));
-  const dir = path.join(root, "docs", "codelead", "board");
+  const dir = path.join(root, "docs", "pinboard");
   let time = Date.parse("2026-10-05T10:00:00Z");
   const ctx = boardContext({ dir, root, home: "/home/tester", now: () => new Date(time) });
   initBoard(ctx, { name: "test-workspace", participants });
@@ -237,7 +237,7 @@ async function terminal(): Promise<Terminal> {
   let time = Date.parse("2026-10-05T10:00:00Z");
   const lines: string[] = [];
   const now = (): Date => new Date(time);
-  const dir = path.join(root, "docs", "codelead", "board");
+  const dir = path.join(root, "docs", "pinboard");
   const term: Terminal = {
     root,
     dir,

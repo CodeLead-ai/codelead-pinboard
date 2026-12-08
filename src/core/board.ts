@@ -70,11 +70,12 @@ import {
 import { digest, isIsoTime, isoSeconds, joinText, slugify, splitText, timeOf } from "./text.js";
 import {
   ASK_FIELD,
-  BOARD_FOLDER,
+  BOARD_FOLDERS,
   CODELEAD_PARTICIPANT_ID,
   DECIDED_FIELD,
   EVENT_KINDS,
   FOR_CODELEAD_TAG,
+  PACKAGE_COMMAND,
   RELATION_KINDS,
   RELATION_SEEN_FROM_TARGET,
   TYPE_FIELDS,
@@ -136,6 +137,8 @@ export interface BoardOptions {
   sanitizer?: SanitizerFactory;
   /** This machine's time zone (an IANA name), which a schedule made now writes down; the system's when not given. */
   zone?: string;
+  /** The words a person types for the board's commands, which a refusal names (`pinboard add-ready`): `pinboard` when not given, or a host's. */
+  command?: string;
 }
 
 export interface BoardContext {
@@ -147,6 +150,13 @@ export interface BoardContext {
   sanitizer?: SanitizerFactory;
   /** This machine's time zone (BoardOptions.zone); the system's when absent. */
   zone?: string;
+  /** The words of the board's commands (BoardOptions.command); `pinboard` when absent (`commandOf`). */
+  command?: string;
+}
+
+/** The words a person types for the board's commands, as a refusal names them: the context's, else `pinboard`. */
+export function commandOf(ctx: Pick<BoardContext, "command"> | undefined): string {
+  return ctx?.command ?? PACKAGE_COMMAND;
 }
 
 export interface WriteResult {
@@ -166,23 +176,93 @@ export function findRepositoryRoot(start: string): string | undefined {
   }
 }
 
-/** The board of the repository a folder is in: `docs/codelead/board` under the repository's root (or under the folder, outside any repository). */
-export function boardLocation(start: string): { dir: string; root: string } {
+/**
+ * A board folder as a host names it, relative to the repository's root, in `/` form (`docs/pinboard`);
+ * refused in words when it is not one: empty, absolute, or going up out of the repository.
+ */
+export function boardFolderOf(folder: string): string {
+  const parts = folder.trim().replace(/\\/g, "/").split("/").filter((part) => part !== "" && part !== ".");
+  if (parts.length === 0 || /^([A-Za-z]:|\/)/.test(folder.trim()) || parts.includes("..")) {
+    throw new BoardRefusal("usage", `"${folder}" cannot be a board's folder: name a folder inside the repository, relative to its root, like docs/pinboard.`);
+  }
+  return parts.join("/");
+}
+
+/**
+ * The folders a board is looked for in, relative to a repository's root, in order: the host's own
+ * folder first when it names one (`folder`), then `docs/pinboard`, then `docs/codelead/board` (where
+ * boards were made before). A new board goes in the first.
+ */
+export function boardFolders(folder?: string): string[] {
+  return [...new Set([...(folder === undefined ? [] : [boardFolderOf(folder)]), ...BOARD_FOLDERS])];
+}
+
+/** Where the board of a repository is, as `boardLocation` finds it. */
+export interface BoardLocation {
+  /** The board folder: the first of the order that holds a board, or, when none does, where a new board goes (the first of the order). */
+  dir: string;
+  /** The repository's root, or the folder itself outside any repository. */
+  root: string;
+  /** Whether `dir` holds a board (a board.json). */
+  found: boolean;
+  /** The other folders of the order that hold a board too (absolute): two boards in one repository, said wherever the board is found. */
+  others: string[];
+}
+
+/**
+ * The board of the repository a folder is in: the first folder of `boardFolders(options.folder)`
+ * under the repository's root (or under the folder, outside any repository) that holds a board;
+ * when none does, the first of them, where a new board goes. A board is found where it is, and
+ * never moved.
+ */
+export function boardLocation(start: string, options: { folder?: string } = {}): BoardLocation {
   const root = findRepositoryRoot(start) ?? path.resolve(start);
-  return { dir: path.join(root, ...BOARD_FOLDER.split("/")), root };
+  const dirs = boardFolders(options.folder).map((folder) => path.join(root, ...folder.split("/")));
+  const holding = dirs.filter((dir) => fs.existsSync(path.join(dir, "board.json")));
+  return { dir: holding[0] ?? dirs[0]!, root, found: holding.length > 0, others: holding.slice(1) };
+}
+
+/**
+ * The words for a repository with two boards (`location.others` not empty), each folder relative
+ * to the repository's root: which board `read` reads, or that nothing was written, and how to
+ * choose (`--board`, each folder relative to `from`, the folder the command runs in: the root when
+ * not given) or stop the question (keep one board).
+ */
+export function twoBoardsWords(location: BoardLocation, options: { command?: string; read: boolean; from?: string }): string {
+  const relative = (from: string, dir: string): string => path.relative(from, dir).split(path.sep).join("/") || ".";
+  const dirs = [location.dir, ...location.others];
+  const all = dirs.map((dir) => relative(location.root, dir));
+  const command = options.command ?? PACKAGE_COMMAND;
+  const list = all.length === 2 ? `${all[0]} and ${all[1]}` : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
+  const flags = dirs.map((dir) => `\`--board ${relative(options.from ?? location.root, dir)}\``);
+  const choose = `To choose, give ${flags.join(" or ")}. To stop this question, keep one board: move the folder of the other out of the project.`;
+  return options.read
+    ? `This project has two boards, in ${list}. This command read the one in ${all[0]}. ${choose}`
+    : `Refused: this project has two boards, in ${list}, and \`${command}\` does not pick one to write to by itself. Nothing was written. ${choose}`;
+}
+
+/** The repository a board folder is in, outside any repository: the folder above a known board folder's place (`docs/pinboard`, `docs/codelead/board`), else the board folder itself. */
+function rootAboveBoard(dir: string): string {
+  const parts = dir.split(path.sep);
+  for (const folder of BOARD_FOLDERS) {
+    const tail = folder.split("/");
+    if (parts.length > tail.length && parts.slice(-tail.length).join("/") === folder) return path.resolve(dir, ...tail.map(() => ".."));
+  }
+  return dir;
 }
 
 export function boardContext(options: BoardOptions): BoardContext {
   const dir = path.resolve(options.dir);
   let root = options.root ? path.resolve(options.root) : findRepositoryRoot(dir);
-  if (!root) root = dir.split(path.sep).slice(-3).join("/") === BOARD_FOLDER ? path.resolve(dir, "..", "..", "..") : dir;
+  if (!root) root = rootAboveBoard(dir);
   return {
     dir,
     root,
     home: options.home ?? os.homedir(),
     now: options.now ?? (() => new Date()),
     ...(options.sanitizer ? { sanitizer: options.sanitizer } : {}),
-    ...(options.zone ? { zone: options.zone } : {})
+    ...(options.zone ? { zone: options.zone } : {}),
+    ...(options.command ? { command: options.command } : {})
   };
 }
 
@@ -404,7 +484,7 @@ export interface BoardView {
 }
 
 export function readBoard(ctx: BoardContext): BoardView {
-  const { config } = readBoardConfig(ctx.dir);
+  const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
   const items = readItems(ctx);
   return {
     config,
@@ -443,7 +523,7 @@ export function matchesFilter(card: CardData, filter: CardFilter, config: BoardC
 
 export function listCards(ctx: BoardContext, filter: CardFilter = {}): { view: BoardView; cards: Card[] } {
   const view = readBoard(ctx);
-  if (filter.column !== undefined) requireColumn(view.config, filter.column);
+  if (filter.column !== undefined) requireColumn(view.config, filter.column, commandOf(ctx));
   if (filter.type !== undefined) requireType(view.config, filter.type);
   return { view, cards: view.cards.filter((card) => matchesFilter(card, filter, view.config)) };
 }
@@ -494,10 +574,10 @@ export function requireParticipant(config: BoardConfig, id: string): Participant
   return participant;
 }
 
-function requireColumn(config: BoardConfig, idOrName: string): BoardColumn {
+function requireColumn(config: BoardConfig, idOrName: string, command: string = PACKAGE_COMMAND): BoardColumn {
   const column = columnOf(config, idOrName);
   // A board made before Ready: the refusal says how it gets the column.
-  const ready = idOrName.trim().toLowerCase() === READY_COLUMN_ID && !config.columns.some((entry) => entry.id === READY_COLUMN_ID) ? " `codelead board add-ready` gives the board its Ready column." : "";
+  const ready = idOrName.trim().toLowerCase() === READY_COLUMN_ID && !config.columns.some((entry) => entry.id === READY_COLUMN_ID) ? ` \`${command} add-ready\` gives the board its Ready column.` : "";
   if (!column) throw new BoardRefusal("column", `Refused: "${idOrName}" is not a column of the board (${config.columns.map((entry) => entry.id).join(", ")}). Nothing was written.${ready}`);
   return column;
 }
@@ -823,9 +903,9 @@ export interface Change {
 }
 
 /** A card file of the board that can be written: its card read, and no problem in it. */
-function writable(loaded: LoadedCard): Card {
+function writable(loaded: LoadedCard, command: string = PACKAGE_COMMAND): Card {
   if (loaded.problems.length > 0) {
-    throw new BoardRefusal("invalid", `Refused: ${loaded.file} has problems: ${loaded.problems.join("; ")}. Nothing was written; \`codelead board validate\` lists them.`);
+    throw new BoardRefusal("invalid", `Refused: ${loaded.file} has problems: ${loaded.problems.join("; ")}. Nothing was written; \`${command} validate\` lists them.`);
   }
   return loaded.card!;
 }
@@ -837,7 +917,7 @@ function writable(loaded: LoadedCard): Card {
  * (`changeCard`, and the dispatcher, which writes several cards under one lock).
  */
 export function writeCardChange(ctx: BoardContext, loaded: LoadedCard, at: string, result: Change): WriteResult {
-  const card = writable(loaded);
+  const card = writable(loaded, commandOf(ctx));
   if (result.events.length === 0) return { card, events: [] };
   // A change someone made to this card's file without an event is announced before this one.
   const key = String(card.id);
@@ -936,11 +1016,11 @@ export function changeCard(
   change: (card: Card, config: BoardConfig, participant: Participant, at: string, cards: Card[]) => Change
 ): WriteResult {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     const participant = requireParticipant(config, as);
     const items = readItems(ctx);
     const loaded = findLoaded(items, id);
-    const card = writable(loaded);
+    const card = writable(loaded, commandOf(ctx));
     requireFresh(card, expectUpdated);
     const at = isoSeconds(ctx.now());
     const result = change(card, config, participant, at, items.flatMap((item) => (item.card ? [item.card] : [])));
@@ -1086,7 +1166,7 @@ function labelled<T>(label: string | undefined, work: () => T): T {
  */
 export function createCards(ctx: BoardContext, as: string, inputs: NewCardInput[], options: CreateOptions = {}): WriteResult[] {
   return withBoardLock(ctx.dir, () => {
-    const file = readBoardConfig(ctx.dir);
+    const file = readBoardConfig(ctx.dir, commandOf(ctx));
     const { config } = file;
     const participant = requireParticipant(config, as);
     if (participant.kind === "agent" && !config.agents.mayCreate) {
@@ -1108,7 +1188,7 @@ export function createCards(ctx: BoardContext, as: string, inputs: NewCardInput[
 
     const made = inputs.map((input, index) => labelled(input.label, () => {
       const id = start + index;
-      const column = requireColumn(config, input.column ?? config.columns[0]!.id);
+      const column = requireColumn(config, input.column ?? config.columns[0]!.id, commandOf(ctx));
       requireMayEnter(config, participant, column, "create a card in");
       requireType(config, input.type);
       if (participant.kind === "agent" && givesDecision(input.fields?.[DECIDED_FIELD])) refuseAgentDecision(participant);
@@ -1248,15 +1328,15 @@ export function moveCard(
     if (input.base !== undefined) {
       requireFreshParts(card, input.expectUpdated, [{ name: "column", words: "the column", same: input.base.column === undefined ? undefined : card.column === input.base.column }]);
     }
-    const column = requireColumn(config, input.to);
+    const column = requireColumn(config, input.to, commandOf(ctx));
     requireMayEnter(config, participant, column, "move a card into");
     // Ready (ready.ts): an agent moves no card out of it (the board gives it one: take); a card goes into it only when it can be worked alone.
     const ready = readyColumnOf(config);
-    if (ready !== undefined && card.column === ready.id && column.id !== ready.id) requireMayLeaveReady(config, participant, card, ready, column);
+    if (ready !== undefined && card.column === ready.id && column.id !== ready.id) requireMayLeaveReady(config, participant, card, ready, column, commandOf(ctx));
     if (ready !== undefined && column.id === ready.id && card.column !== ready.id) requireReady(card, ready);
     // A claimed card (claim.ts): its holder hands it to For review; no other agent moves it; the person moves it anywhere.
     const held = claimOn(card);
-    if (held !== undefined) requireMayMoveClaimed(participant, card, held, card.column, column, columnOf(config, REVIEW_COLUMN_ID));
+    if (held !== undefined) requireMayMoveClaimed(participant, card, held, card.column, column, columnOf(config, REVIEW_COLUMN_ID), commandOf(ctx));
     const events: BoardEvent[] = [];
     let comment: Comment | undefined;
     if (input.comment !== undefined) {
@@ -1664,7 +1744,7 @@ function acknowledge(ctx: BoardContext, as: string, file: CursorFile, count: num
  * nothing was written since. Undefined when anything differs: the check then reads the board.
  */
 function quietCheck(ctx: BoardContext, as: string): { config: BoardConfig; cursorFile: CursorFile; lines: number } | undefined {
-  const { config } = readBoardConfig(ctx.dir);
+  const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
   requireParticipant(config, as);
   const cursorFile = readCursor(ctx.dir, as);
   const lines = cursorFile.cursor.lines;
@@ -1721,7 +1801,7 @@ export function checkBoard(ctx: BoardContext, input: { as: string; ack?: boolean
       const quiet = quietCheck(ctx, input.as);
       if (quiet) return nothingNew(quiet, acknowledge(ctx, input.as, quiet.cursorFile, quiet.lines));
     }
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     requireParticipant(config, input.as);
     const cursorFile = readCursor(ctx.dir, input.as);
     const cursor = cursorFile.cursor;
@@ -1789,7 +1869,7 @@ export function checkBoard(ctx: BoardContext, input: { as: string; ack?: boolean
 /** Records that the participant opened a card: its events up to now are seen (the capsule clears them). */
 export function markOpened(ctx: BoardContext, as: string, id: CardId): void {
   withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     requireParticipant(config, as);
     const loaded = findLoaded(readItems(ctx), id);
     const cursorFile = readCursor(ctx.dir, as);
@@ -1807,7 +1887,7 @@ export interface InitOptions {
   name?: string;
   /** The participants; the user of this machine as the person and Claude Code as the agent when not given. */
   participants?: Participant[];
-  /** The words a person types for the board's commands, which AGENTS.md names: `pinboard` when not given, or a host's (`codelead board`). */
+  /** The words a person types for the board's commands, which AGENTS.md names: `pinboard` when not given, or a host's (`acme board`). */
   command?: string;
 }
 
@@ -1896,7 +1976,7 @@ export interface ReadyColumnResult {
  */
 export function addReadyColumn(ctx: BoardContext, options: GuideOptions = {}): ReadyColumnResult {
   return withBoardLock(ctx.dir, () => {
-    const file = readBoardConfig(ctx.dir);
+    const file = readBoardConfig(ctx.dir, commandOf(ctx));
     const { config } = file;
     const place = (columns: BoardColumn[], at: number): { after?: string; before?: string } => ({
       ...(columns[at - 1] ? { after: columns[at - 1]!.id } : {}),
@@ -2005,7 +2085,7 @@ export function validateBoard(ctx: BoardContext): ValidationResult {
   const notes: Problem[] = [];
   const now = ctx.now().getTime();
   const { config } = inspected;
-  if (!fs.existsSync(path.join(ctx.dir, "AGENTS.md"))) problems.push({ file: "AGENTS.md", message: "there is no AGENTS.md, so an agent has no conventions to read (`codelead board init` writes one)" });
+  if (!fs.existsSync(path.join(ctx.dir, "AGENTS.md"))) problems.push({ file: "AGENTS.md", message: `there is no AGENTS.md, so an agent has no conventions to read (\`${commandOf(ctx)} init\` writes one)` });
 
   const items = readItems(ctx);
   const ids = new Set(items.flatMap((item) => (item.card ? [String(item.card.id)] : [])));

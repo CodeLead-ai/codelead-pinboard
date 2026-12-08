@@ -6,7 +6,8 @@
  *
  * - **the command cannot run as written** (exit 2): `usage` (a missing or malformed argument, or
  *   two that do not go together), `no-board` (no board where the command looks), `not-found` (no
- *   card with the id given);
+ *   card with the id given), `two-boards` (two boards in the repository, and the command would write
+ *   to one: `--board` names which);
  * - **a rule of the board refused the write** (exit 1): every other code.
  */
 export const REFUSAL_CODES = [
@@ -44,13 +45,16 @@ export const REFUSAL_CODES = [
   // A copy into the board not made (attachments.ts): not a regular file (a folder, a link), no file there, larger than the
   // limit, from the size that asks for a confirmation without it, a text too large for the guard to read.
   "attachment",
-  "usage"
+  "usage",
+  // Two folders of one repository hold a board (docs/pinboard and docs/codelead/board), and a command that writes found the board
+  // by itself: it does not pick one; --board names which.
+  "two-boards"
 ] as const;
 
 export type RefusalCode = (typeof REFUSAL_CODES)[number];
 
 /** The codes that say the command cannot run as written (exit 2); every other code is a rule of the board (exit 1). */
-export const COMMAND_LINE_REFUSALS: readonly RefusalCode[] = ["usage", "no-board", "not-found"];
+export const COMMAND_LINE_REFUSALS: readonly RefusalCode[] = ["usage", "no-board", "not-found", "two-boards"];
 
 /** A command's exit code for a refusal: 2 when the command cannot run as written, 1 when a rule of the board refused the write. */
 export function exitCodeOfRefusal(code: RefusalCode): 1 | 2 {

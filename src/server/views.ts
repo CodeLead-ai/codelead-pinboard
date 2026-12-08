@@ -212,7 +212,7 @@ export function readyInfo(config: BoardConfig, command = DEFAULT_COMMAND): Ready
   };
 }
 
-/** `command`: the words a person types for the board's commands (`pinboard`, `codelead board`), for what the page says to run. */
+/** `command`: the words a person types for the board's commands (`pinboard`, a host's `acme board`), for what the page says to run. */
 export function boardPayload(ctx: BoardContext, editor: EditorInfo, command = DEFAULT_COMMAND): BoardPayload {
   const view = readBoard(ctx);
   const { config } = view;
@@ -243,7 +243,8 @@ export function boardPayload(ctx: BoardContext, editor: EditorInfo, command = DE
     lines: count,
     editor,
     checkMinutes: intervalMinutes(config),
-    ready: readyInfo(config, command)
+    ready: readyInfo(config, command),
+    command
   };
 }
 

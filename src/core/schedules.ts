@@ -1,5 +1,5 @@
 import path from "node:path";
-import { createCards, getCard, readItems, requireParticipant, type BoardContext, type NewCardInput } from "./board.js";
+import { commandOf, createCards, getCard, readItems, requireParticipant, type BoardContext, type NewCardInput } from "./board.js";
 import { columnOf, readBoardConfig } from "./boardConfig.js";
 import { BoardRefusal } from "./errors.js";
 import { appendEvents } from "./events.js";
@@ -75,12 +75,12 @@ function requirePerson(config: BoardConfig, as: string, verb: string): Participa
 }
 
 /** The board's Ready column; refused, in words that name the command that adds it, on a board without it. */
-function requireReadyColumn(config: BoardConfig): BoardColumn {
+function requireReadyColumn(config: BoardConfig, command: string): BoardColumn {
   const ready = readyColumnOf(config);
   if (ready === undefined) {
     throw new BoardRefusal(
       "column",
-      "Refused: this board has no Ready column, and a schedule puts its card there. `codelead board add-ready` gives the board its Ready column. Nothing was written."
+      `Refused: this board has no Ready column, and a schedule puts its card there. \`${command} add-ready\` gives the board its Ready column. Nothing was written.`
     );
   }
   return ready;
@@ -117,7 +117,7 @@ export interface ScheduleCardInput {
  * tag `scheduled:<name>` is the board's to add.
  */
 function checkedTemplate(ctx: BoardContext, config: BoardConfig, as: string, input: ScheduleCardInput): ScheduleTemplate {
-  const ready = requireReadyColumn(config);
+  const ready = requireReadyColumn(config, commandOf(ctx));
   const fields = input.fields ?? {};
   for (const name of Object.keys(fields)) {
     if (!READY_FIELDS.includes(name)) throw new BoardRefusal("usage", `Refused: "${name}" is not a field a schedule's card carries (${READY_FIELDS.join(", ")}). Nothing was written.`);
@@ -192,9 +192,9 @@ function nextOf(schedule: Schedule, now: number): string | undefined {
  */
 export function addSchedule(ctx: BoardContext, as: string, input: ScheduleInput, options: { dryRun?: boolean } = {}): ScheduleWrite {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     requirePerson(config, as, "make a schedule");
-    requireReadyColumn(config);
+    requireReadyColumn(config, commandOf(ctx));
     const name = checkedScheduleName(input.name);
     const rule = checkedRule(input.rule);
     const zone = checkedZone(input.zone ?? zoneOf(ctx));
@@ -202,7 +202,7 @@ export function addSchedule(ctx: BoardContext, as: string, input: ScheduleInput,
     if (existing !== undefined) {
       throw new BoardRefusal(
         "schedule",
-        `Refused: the board has a schedule ${name} already (${existing.file}): change it with \`codelead board schedules change ${name}\`, or give the new one another name. Nothing was written.`
+        `Refused: the board has a schedule ${name} already (${existing.file}): change it with \`${commandOf(ctx)} schedules change ${name}\`, or give the new one another name. Nothing was written.`
       );
     }
     const card = checkedTemplate(ctx, config, as, input.card);
@@ -238,7 +238,7 @@ export interface ScheduleChanges {
  */
 export function changeSchedule(ctx: BoardContext, as: string, name: string, changes: ScheduleChanges): ScheduleWrite {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     requirePerson(config, as, `change the schedule ${name}`);
     const loaded = findSchedule(ctx.dir, name);
     const before = loaded.schedule!;
@@ -279,7 +279,7 @@ export function changeSchedule(ctx: BoardContext, as: string, name: string, chan
 /** The person pauses a schedule: it makes no card until it is resumed, and the times it misses meanwhile are not made up. */
 export function pauseSchedule(ctx: BoardContext, as: string, name: string): ScheduleWrite {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     requirePerson(config, as, `pause the schedule ${name}`);
     const loaded = findSchedule(ctx.dir, name);
     const before = loaded.schedule!;
@@ -296,7 +296,7 @@ export function pauseSchedule(ctx: BoardContext, as: string, name: string): Sche
 /** The person resumes a paused schedule: its times count from now; the ones it missed while paused are not made up. */
 export function resumeSchedule(ctx: BoardContext, as: string, name: string): ScheduleWrite {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     requirePerson(config, as, `resume the schedule ${name}`);
     const loaded = findSchedule(ctx.dir, name);
     const before = loaded.schedule!;
@@ -315,7 +315,7 @@ export function resumeSchedule(ctx: BoardContext, as: string, name: string): Sch
 /** The person removes a schedule: its file goes; the cards it made stay on the board as they are. */
 export function removeSchedule(ctx: BoardContext, as: string, name: string): { name: string; file: string; events: BoardEvent[] } {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     requirePerson(config, as, `remove the schedule ${name}`);
     const all = readSchedules(ctx.dir);
     const found = all.find((entry) => entry.name === name);
@@ -416,7 +416,7 @@ function openCardOf(cards: Card[], name: string, ready: BoardColumn | undefined)
 /** Every schedule of the board, with when it is due next and the last card it made; writes nothing. */
 export function listSchedules(ctx: BoardContext): ScheduleListing {
   const now = Date.parse(isoSeconds(ctx.now()));
-  const { config } = readBoardConfig(ctx.dir);
+  const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
   const ready = readyColumnOf(config);
   const loaded = readSchedules(ctx.dir);
   const cards = loaded.length === 0 ? [] : readItems(ctx).flatMap((item) => (item.card ? [item.card] : []));
@@ -519,7 +519,7 @@ interface Plan {
 
 /** What is due at `now`, as the files say it: read without the lock first, then again under it. */
 function planOf(ctx: BoardContext, now: number): Plan {
-  const { config } = readBoardConfig(ctx.dir);
+  const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
   const ready = readyColumnOf(config);
   const loaded = readSchedules(ctx.dir);
   const due = loaded.flatMap((entry): Due[] => {
@@ -543,16 +543,16 @@ function soonest(loaded: LoadedSchedule[], now: number): ScheduleRun["next"] {
   return best ? { schedule: best.schedule.name, due: isoSeconds(new Date(best.due)), words: bothWords(best.due, best.schedule.zone) } : undefined;
 }
 
-function nothingWords(plan: Plan, now: number): { reason: ScheduleRunReason; words: string; next?: ScheduleRun["next"] } {
+function nothingWords(plan: Plan, now: number, command: string): { reason: ScheduleRunReason; words: string; next?: ScheduleRun["next"] } {
   if (plan.loaded.length === 0) return { reason: "no-schedules", words: "This board has no schedules: nothing to run." };
   if (plan.ready === undefined) {
     return {
       reason: "no-ready-column",
-      words: "This board has no Ready column, so no schedule makes a card: a schedule puts its card in Ready. `codelead board add-ready` gives the board its Ready column."
+      words: `This board has no Ready column, so no schedule makes a card: a schedule puts its card in Ready. \`${command} add-ready\` gives the board its Ready column.`
     };
   }
   const next = soonest(plan.loaded, now);
-  if (next === undefined) return { reason: "nothing-due", words: plan.loaded.some((entry) => entry.schedule !== undefined) ? "Nothing is due: every schedule is paused." : "Nothing is due: no schedule of the board can be read (`codelead board validate` says why)." };
+  if (next === undefined) return { reason: "nothing-due", words: plan.loaded.some((entry) => entry.schedule !== undefined) ? "Nothing is due: every schedule is paused." : `Nothing is due: no schedule of the board can be read (\`${command} validate\` says why).` };
   return { reason: "nothing-due", words: `Nothing is due. The next is ${next.schedule}, ${next.words}.`, next };
 }
 
@@ -575,11 +575,11 @@ export function runSchedules(ctx: BoardContext): ScheduleRun {
   const at = isoSeconds(ctx.now());
   const now = Date.parse(at);
   const first = planOf(ctx, now);
-  if (first.ready === undefined || first.due.length === 0) return { at, entries: [], events: [], ...nothingWords(first, now) };
+  if (first.ready === undefined || first.due.length === 0) return { at, entries: [], events: [], ...nothingWords(first, now, commandOf(ctx)) };
   return withBoardLock(ctx.dir, () => {
     const plan = planOf(ctx, now);
     const ready = plan.ready;
-    if (ready === undefined || plan.due.length === 0) return { at, entries: [], events: [], ...nothingWords(plan, now) };
+    if (ready === undefined || plan.due.length === 0) return { at, entries: [], events: [], ...nothingWords(plan, now, commandOf(ctx)) };
     const { config } = plan;
     const cards = readItems(ctx).flatMap((item) => (item.card ? [item.card] : []));
     const entries: ScheduleRunEntry[] = [];

@@ -23,7 +23,7 @@ import { expandHomeRelative } from "./paths.js";
  *
  * A **copy** is the fourth kind: a file the board copied into its own folder,
  * `attachments/<card id>/<name>` (zero-padded as the card's file is), which git carries with the
- * board. The card names it by its path in the repository (`docs/codelead/board/attachments/0012/brief.pdf`):
+ * board. The card names it by its path in the repository (`docs/pinboard/attachments/0012/brief.pdf`):
  * its place alone says it is a copy, so a card needs no new key and an older card stays valid. A copy
  * is a regular file of at most COPY_LIMITS.maxBytes, from COPY_LIMITS.warnBytes only when the writer
  * confirmed it; a text file's content passes the guard first (the same rules as a card's text).

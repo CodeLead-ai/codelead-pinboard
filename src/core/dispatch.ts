@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { changeCard, commentWithMove, findLoaded, readItems, relationsOf, requireParticipant, writeCardChange, type BoardContext, type LoadedCard, type WriteResult } from "./board.js";
+import { changeCard, commandOf, commentWithMove, findLoaded, readItems, relationsOf, requireParticipant, writeCardChange, type BoardContext, type LoadedCard, type WriteResult } from "./board.js";
 import { columnOf, readBoardConfig, workspaceOf } from "./boardConfig.js";
 import { claimOn, claimRanOut, dispatchOf, leaseEnd, leaseMinutesOf, placesMeet, placesOfField, placeWords, type Dispatch, type Place, type PlaceNames } from "./claim.js";
 import { BoardRefusal } from "./errors.js";
@@ -86,6 +86,8 @@ interface Snapshot {
   /** The problems of each card's file, by id: a card with any is not given. */
   problems: Map<string, string[]>;
   ranks: Map<string, number>;
+  /** The words of the board's commands, which a line names (`pinboard validate`). */
+  command: string;
 }
 
 /** The names of the repositories a card's `mayTouch` may name: the board's, and the folders of its workspace. */
@@ -112,7 +114,8 @@ function snapshotOf(ctx: BoardContext, config: BoardConfig, items: LoadedCard[],
     names: placeNames(ctx, config),
     cards,
     problems: new Map(items.flatMap((item) => (item.card && item.problems.length > 0 ? [[String(item.card.id), item.problems] as const] : []))),
-    ranks: cardRanks(events, cards)
+    ranks: cardRanks(events, cards),
+    command: commandOf(ctx)
   };
 }
 
@@ -174,7 +177,7 @@ function cardWait(snapshot: Snapshot, card: Card, live: Array<{ card: Card; clai
   const { config } = snapshot;
   const problems = snapshot.problems.get(String(card.id));
   if (problems) {
-    return { why: "not-ready", line: "cannot be given: its file has problems", words: `cannot be given: its file has problems (${problems.join("; ")}); \`codelead board validate\` lists them` };
+    return { why: "not-ready", line: "cannot be given: its file has problems", words: `cannot be given: its file has problems (${problems.join("; ")}); \`${snapshot.command} validate\` lists them` };
   }
   const gaps = readyGaps(card.fields);
   if (gaps.length > 0) {
@@ -250,7 +253,7 @@ function planTake(snapshot: Snapshot, agent: string): TakePlan {
   if (ready === undefined) {
     return nothing(
       "no-ready-column",
-      "This board has no Ready column, so no card is given: Ready is where the person puts a card an agent may pick up by itself. `codelead board add-ready` gives the board its Ready column."
+      `This board has no Ready column, so no card is given: Ready is where the person puts a card an agent may pick up by itself. \`${snapshot.command} add-ready\` gives the board its Ready column.`
     );
   }
   const working = columnOf(config, READY_TAKEN_INTO);
@@ -307,7 +310,7 @@ export interface GivenCard {
   limitMoney?: YamlValue;
   /** The card's file, relative to the board folder (`items/0003-….md`). */
   file: string;
-  /** The card's file, relative to the repository (`docs/codelead/board/items/0003-….md`). */
+  /** The card's file, relative to the repository (`docs/pinboard/items/0003-….md`). */
   path: string;
 }
 
@@ -365,7 +368,7 @@ function sweep(ctx: BoardContext, ready: BoardColumn, by: string, at: string, no
  */
 export function takeCard(ctx: BoardContext, input: { as: string; leaseMinutes?: number }): TakeResult {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     const participant = requireParticipant(config, input.as);
     if (participant.kind !== "agent") {
       throw new BoardRefusal("claim", `Refused: ${participant.id} is a person; a take is how an agent asks the board for its card from Ready. Move the card yourself: you move any card anywhere. Nothing was written.`);
@@ -399,7 +402,7 @@ export function takeCard(ctx: BoardContext, input: { as: string; leaseMinutes?: 
 // Renewing and giving back
 
 /** The claim of a card the participant holds; refused, in words, for a person, for a card no one holds, and for another agent's. */
-function requireHolder(card: Card, participant: Participant, config: BoardConfig, verb: "renew" | "give back"): Claim {
+function requireHolder(card: Card, participant: Participant, config: BoardConfig, verb: "renew" | "give back", command: string): Claim {
   const id = String(card.id);
   if (participant.kind !== "agent") {
     throw new BoardRefusal(
@@ -413,7 +416,7 @@ function requireHolder(card: Card, participant: Participant, config: BoardConfig
     const ready = readyColumnOf(config);
     const back =
       ready !== undefined && card.column === ready.id
-        ? ` A claim that is not renewed runs out, and the next take returns its card to ${ready.name}: ask the board for a card again with \`codelead board take --as ${participant.id}\`.`
+        ? ` A claim that is not renewed runs out, and the next take returns its card to ${ready.name}: ask the board for a card again with \`${command} take --as ${participant.id}\`.`
         : "";
     throw new BoardRefusal("claim", `Refused: card #${id} is held by no one (it is in ${where}${card.archived !== undefined ? ", archived" : ""}).${back} Nothing was written.`);
   }
@@ -437,7 +440,7 @@ export interface RenewResult extends WriteResult {
 export function renewClaim(ctx: BoardContext, id: CardId, input: { as: string; leaseMinutes?: number }): RenewResult {
   let renewed: { claim: Claim; minutes: number } | undefined;
   const result = changeCard(ctx, id, input.as, undefined, (card, config, participant, at) => {
-    const claim = requireHolder(card, participant, config, "renew");
+    const claim = requireHolder(card, participant, config, "renew", commandOf(ctx));
     const minutes = leaseMinutesOf(dispatchOf(config), input.leaseMinutes);
     const next: Claim = { ...claim, until: leaseEnd(Date.parse(at), minutes) };
     renewed = { claim: next, minutes };
@@ -453,7 +456,7 @@ export function renewClaim(ctx: BoardContext, id: CardId, input: { as: string; l
  */
 export function releaseCard(ctx: BoardContext, id: CardId, input: { as: string; reason: string; rewriteHomePaths?: boolean }): WriteResult {
   return changeCard(ctx, id, input.as, undefined, (card, config, participant, at) => {
-    const claim = requireHolder(card, participant, config, "give back");
+    const claim = requireHolder(card, participant, config, "give back", commandOf(ctx));
     const ready = readyColumnOf(config);
     if (ready === undefined) throw new BoardRefusal("claim", `Refused: card #${String(card.id)} cannot go back to Ready: the board has no Ready column now. Hand it to For review, or ask the person in the thread. Nothing was written.`);
     if (input.reason.trim() === "") throw new BoardRefusal("usage", "Refused: a card is given back with the reason why (the person reads it in the card's thread); nothing was written.");
@@ -540,7 +543,7 @@ function waitsOf(snapshot: Snapshot): Map<string, Wait> {
 
 /** Reads the board as the dispatcher does, without the lock and without writing: the read for hosts and the page. */
 function readSnapshot(ctx: BoardContext): Snapshot {
-  const { config } = readBoardConfig(ctx.dir);
+  const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
   return snapshotOf(ctx, config, readItems(ctx), readEvents(ctx.dir).events, ctx.now().getTime());
 }
 

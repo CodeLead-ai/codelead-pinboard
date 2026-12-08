@@ -296,7 +296,7 @@ describe("refusals, each in its own words, and nothing written", () => {
     board.write("items/0002-broken.md", handCard(2).replace('title: "Card 2"\n', ""));
     expect(getCard(board.ctx, 2).problems).toEqual(['the required key "title" is missing']);
     expect(refusal(() => addComment(board.ctx, 2, { as: "robin", body: "Hi" })).message).toBe(
-      'Refused: items/0002-broken.md has problems: the required key "title" is missing. Nothing was written; `codelead board validate` lists them.'
+      'Refused: items/0002-broken.md has problems: the required key "title" is missing. Nothing was written; `pinboard validate` lists them.'
     );
     board.write("items/0003-unreadable.md", "no front matter");
     expect(refusal(() => addComment(board.ctx, 3, { as: "robin", body: "Hi" })).message).toBe(

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  commandOf,
   BoardRefusal,
   cleanText,
   createCards,
@@ -392,7 +393,7 @@ function lineRange(item: { line: number; endLine: number }): string {
 
 export function importDocuments(ctx: BoardContext, options: ImportOptions): ImportResult {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     const persons = config.participants.filter((participant) => participant.kind === "person");
     const as = options.as ?? persons[0]?.id;
     const participant = config.participants.find((entry) => entry.id === as);
@@ -579,7 +580,7 @@ export function importDocuments(ctx: BoardContext, options: ImportOptions): Impo
           sha256: sha256(texts.get(summary.source) ?? ""),
           cards: drafts.filter((draft) => draft.item.source === summary.source && draft.item.card).map((draft) => draft.item.card!.id)
         }));
-      const fresh = readBoardConfig(ctx.dir);
+      const fresh = readBoardConfig(ctx.dir, commandOf(ctx));
       writeBoardConfig(ctx.dir, fresh, { ...fresh.config, imports: [...(fresh.config.imports ?? []), ...markers] });
     }
     return { from: relativeToRoot(fromDir) || ".", as, items: drafts.map((draft) => draft.item), sources: sourceSummaries, planNamed: options.plan !== undefined && options.plan !== "", written: !options.dryRun };
@@ -675,7 +676,7 @@ export function withoutTitleLead(description: string, title: string): { text: st
  */
 export function tidyImported(ctx: BoardContext, options: TidyOptions = {}): TidyResult {
   return withBoardLock(ctx.dir, () => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     const as = options.as ?? config.participants.find((participant) => participant.kind === "person")?.id;
     if (!as || !config.participants.some((participant) => participant.id === as)) {
       throw new BoardRefusal("participant", `Refused: "${as ?? ""}" is not a participant of the board (${config.participants.map((entry) => entry.id).join(", ")}). Nothing was written.`);

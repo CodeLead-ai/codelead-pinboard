@@ -1,4 +1,4 @@
-import { archiveCard, getCard, moveCard, readBoard, unarchiveCard, updateCard, type BoardContext, type CardChanges, type WriteResult } from "./board.js";
+import { archiveCard, commandOf, getCard, moveCard, readBoard, unarchiveCard, updateCard, type BoardContext, type CardChanges, type WriteResult } from "./board.js";
 import { columnOf, participantOf, readBoardConfig } from "./boardConfig.js";
 import { BoardRefusal, isBoardRefusal, type RefusalCode } from "./errors.js";
 import { readEvents } from "./events.js";
@@ -88,7 +88,7 @@ function checkCall(ctx: BoardContext, input: BulkInput): CardId[] {
     seen.add(key);
     return true;
   });
-  const { config } = readBoardConfig(ctx.dir);
+  const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
   if (!participantOf(config, input.as)) {
     throw new BoardRefusal("participant", `Refused: "${input.as}" is not a participant of the board (${config.participants.map((entry) => entry.id).join(", ")}); nothing was written.`);
   }
@@ -158,7 +158,7 @@ export function bulkWrite(ctx: BoardContext, input: BulkInput): BulkCardResult[]
       let write: WriteResult;
       switch (operation.kind) {
         case "move": {
-          const stays = operation.after === undefined && before?.column === (columnOf(readBoardConfig(ctx.dir).config, operation.to)?.id ?? operation.to);
+          const stays = operation.after === undefined && before?.column === (columnOf(readBoardConfig(ctx.dir, commandOf(ctx)).config, operation.to)?.id ?? operation.to);
           const after = stays ? undefined : lastMoved !== undefined ? lastMoved : operation.after;
           write = moveCard(ctx, id, {
             as: input.as,

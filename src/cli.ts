@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * `pinboard`: the package's own bin. The same commands, words, exit codes and --json as a host's
- * `board` command (`codelead board …`), run from any repository that has a board folder
- * (`docs/codelead/board`), or with `--board <dir>`.
+ * `board` command (`acme board …`), run from any repository that has a board folder
+ * (`docs/pinboard`, or `docs/codelead/board` for a board made before), or with `--board <dir>`.
  */
 import fs from "node:fs";
 import { createBoardCommand } from "./cli/board.js";

@@ -634,7 +634,7 @@ describe("codelead board serve", () => {
     const empty = path.join(f.base, "empty");
     fs.mkdirSync(empty);
     expect(await runBoardServe({ board: empty, port: "0" }, { cwd: () => f.base, output: (line) => lines.push(line), pageDir: f.pageDir })).toBe(2);
-    expect(lines.pop()).toBe(`No board at ${empty} (no board.json there). Run \`codelead board init\` in the repository first.`);
+    expect(lines.pop()).toBe(`No board at ${empty} (no board.json there). Run \`pinboard init\` in the repository first.`);
     expect(await runBoardServe({ board: f.dir, port: "eighty" }, { cwd: () => f.base, output: (line) => lines.push(line), pageDir: f.pageDir })).toBe(2);
     expect(lines.pop()).toBe('"eighty" is not a port: give a whole number from 1 to 65535, or 0 for a free one the system picks.');
   });

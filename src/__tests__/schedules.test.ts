@@ -171,7 +171,7 @@ describe("a schedule is the person's standing ask", () => {
     const twice = refusal(() => addSchedule(b.ctx, "robin", weekly()));
     expect([twice.code, twice.message]).toEqual([
       "schedule",
-      "Refused: the board has a schedule check-deps already (schedules/check-deps.json): change it with `codelead board schedules change check-deps`, or give the new one another name. Nothing was written."
+      "Refused: the board has a schedule check-deps already (schedules/check-deps.json): change it with `pinboard schedules change check-deps`, or give the new one another name. Nothing was written."
     ]);
     expect(refusal(() => addSchedule(b.ctx, "robin", weekly({ name: "Check Deps" }))).message).toBe(
       'Refused: "Check Deps" is not a schedule\'s name: a short word of lower-case letters, digits and "-" (check-deps), up to 48 of them. Nothing was written.'
@@ -183,7 +183,7 @@ describe("a schedule is the person's standing ask", () => {
     const refused = refusal(() => addSchedule(b.ctx, "robin", weekly()));
     expect([refused.code, refused.message]).toEqual([
       "column",
-      "Refused: this board has no Ready column, and a schedule puts its card there. `codelead board add-ready` gives the board its Ready column. Nothing was written."
+      "Refused: this board has no Ready column, and a schedule puts its card there. `pinboard add-ready` gives the board its Ready column. Nothing was written."
     ]);
     expect(runSchedules(b.ctx)).toMatchObject({ entries: [], reason: "no-schedules" });
   });
@@ -409,7 +409,7 @@ describe("running what is due", () => {
     expect(runSchedules(b.ctx)).toMatchObject({
       entries: [],
       reason: "no-ready-column",
-      words: "This board has no Ready column, so no schedule makes a card: a schedule puts its card in Ready. `codelead board add-ready` gives the board its Ready column."
+      words: "This board has no Ready column, so no schedule makes a card: a schedule puts its card in Ready. `pinboard add-ready` gives the board its Ready column."
     });
     expect(readEvents(b.dir).count).toBe(lines);
   });

@@ -32,7 +32,7 @@ async function terminal(): Promise<{ base: string; home: string; root: string; d
   expect(await runBoardInit({ name: "my-app", person: ["robin:Robin"], agent: ["claude:Claude Code"] }, deps)).toBe(0);
   expect(await runBoardNew({ as: "robin", type: "task", title: "Write the plan" }, deps)).toBe(0);
   lines.splice(0);
-  return { base, home, root, dir: path.join(root, "docs", "codelead", "board"), deps, said: () => lines.splice(0).join("\n") };
+  return { base, home, root, dir: path.join(root, "docs", "pinboard"), deps, said: () => lines.splice(0).join("\n") };
 }
 
 describe("attachments by the commands", () => {
@@ -58,11 +58,11 @@ describe("attachments by the commands", () => {
     const source = path.join(t.base, "sketch.png");
     fs.writeFileSync(source, Buffer.from([0x89, 0x50, 0, 1]));
     expect(await runBoardSet("1", { as: "robin", attach: [source], copy: true }, t.deps)).toBe(0);
-    expect(t.said()).toBe("#1: attached a copy in the board, docs/codelead/board/attachments/0001/sketch.png.");
+    expect(t.said()).toBe("#1: attached a copy in the board, docs/pinboard/attachments/0001/sketch.png.");
     t.said();
     expect(await runBoardShow("1", {}, t.deps)).toBe(0);
     const shown = t.said();
-    expect(shown).toContain(`attachments:\n  <home>/Documents/brief.pdf  ${path.join(t.home, "Documents", "brief.pdf")}\n  api:design/flow.png  not here\n  docs/plan.md:3  ${path.join(t.root, "docs", "plan.md")}\n  docs/codelead/board/attachments/0001/sketch.png  (copy in the board) ${path.join(t.dir, "attachments", "0001", "sketch.png")}`);
+    expect(shown).toContain(`attachments:\n  <home>/Documents/brief.pdf  ${path.join(t.home, "Documents", "brief.pdf")}\n  api:design/flow.png  not here\n  docs/plan.md:3  ${path.join(t.root, "docs", "plan.md")}\n  docs/pinboard/attachments/0001/sketch.png  (copy in the board) ${path.join(t.dir, "attachments", "0001", "sketch.png")}`);
     expect(await runBoardShow("1", { json: true }, t.deps)).toBe(0);
     const json = JSON.parse(t.said()) as { attachments: Array<Record<string, unknown>> };
     expect(json.attachments[0]).toMatchObject({ label: "<home>/Documents/brief.pdf", where: "home folder · Documents/", exists: true, file: path.join(t.home, "Documents", "brief.pdf") });
@@ -80,7 +80,7 @@ describe("attachments by the commands", () => {
     expect(t.said()).toContain("the command takes --large");
     expect(await runBoardSet("1", { as: "claude", attach: [big], copy: true, large: true, json: true }, t.deps)).toBe(0);
     const written = JSON.parse(t.said()) as { events: Array<{ kind: string; data: Record<string, unknown> }> };
-    expect(written.events[0]).toMatchObject({ kind: "attachment.added", data: { path: "docs/codelead/board/attachments/0001/recording.mp4", copy: true, size: 5 * 1024 * 1024 + 1 } });
+    expect(written.events[0]).toMatchObject({ kind: "attachment.added", data: { path: "docs/pinboard/attachments/0001/recording.mp4", copy: true, size: 5 * 1024 * 1024 + 1 } });
     const secret = path.join(t.base, "app.env");
     fs.writeFileSync(secret, "Server=db;Password=hunter2x;\n");
     expect(await runBoardSet("1", { as: "claude", attach: [secret], copy: true, json: true }, t.deps)).toBe(1);
@@ -89,8 +89,8 @@ describe("attachments by the commands", () => {
     expect(await runBoardSet("1", { as: "claude", attach: ["docs/plan.md"], copy: true }, t.deps)).toBe(0);
     expect(fs.readFileSync(path.join(t.dir, "attachments", "0001", "plan.md"), "utf8")).toBe("# The plan\n");
     t.said();
-    expect(await runBoardSet("1", { as: "claude", detach: ["docs/codelead/board/attachments/0001/plan.md"] }, t.deps)).toBe(0);
-    expect(t.said()).toBe("#1: removed the attachment docs/codelead/board/attachments/0001/plan.md.");
+    expect(await runBoardSet("1", { as: "claude", detach: ["docs/pinboard/attachments/0001/plan.md"] }, t.deps)).toBe(0);
+    expect(t.said()).toBe("#1: removed the attachment docs/pinboard/attachments/0001/plan.md.");
     expect(fs.existsSync(path.join(t.dir, "attachments", "0001", "plan.md"))).toBe(false);
     // --copy goes with --attach, on one card.
     expect(await runBoardSet("1", { as: "claude", copy: true, title: "x" }, t.deps)).toBe(2);

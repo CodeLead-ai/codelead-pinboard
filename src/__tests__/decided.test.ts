@@ -62,7 +62,7 @@ async function terminal(): Promise<Terminal> {
   let time = Date.parse("2026-10-05T10:00:00Z");
   const lines: string[] = [];
   const now = (): Date => new Date(time);
-  const dir = path.join(root, "docs", "codelead", "board");
+  const dir = path.join(root, "docs", "pinboard");
   const term: Terminal = {
     root,
     dir,

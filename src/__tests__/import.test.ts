@@ -88,7 +88,7 @@ const EXPECTED: Array<[string, number, string, string, string[]]> = [
 describe("the import of today's documents", () => {
   it("maps every item to the card it becomes, or to why it does not, and a dry run writes nothing", async () => {
     const { root, deps, said } = await workspace();
-    const board = path.join(root, "docs", "codelead", "board");
+    const board = path.join(root, "docs", "pinboard");
     const ctx = boardContext({ dir: board, root, home: "/home/tester", now: () => new Date("2026-10-04T10:00:00Z") });
     const result = importDocuments(ctx, { from: path.join(root, "docs"), plan: path.join(root, PLAN), dryRun: true });
     expect(result.items.map(row)).toEqual(EXPECTED);
@@ -121,7 +121,7 @@ describe("the import of today's documents", () => {
     expect(said().split("\n")[0]).toBe("Import from docs as robin: 15 cards from 3 documents; 8 items skipped.");
     expect(DOCUMENTS.map((name) => fs.readFileSync(path.join(root, "docs", name), "utf8"))).toEqual(before);
 
-    const board = path.join(root, "docs", "codelead", "board");
+    const board = path.join(root, "docs", "pinboard");
     const ctx = boardContext({ dir: board, root, home: "/home/tester" });
     const card = (id: number) => getCard(ctx, id).card;
     expect(fs.readdirSync(path.join(board, "items"))).toHaveLength(15);
@@ -188,7 +188,7 @@ describe("the import of today's documents", () => {
     write(root, "docs/PINNED.md", "# Pinned\n\n## For review\n\n0. **Two paths** — `../outside.md` and `docs/w5-design-2026-10-02.md:3-4`.\n");
     expect(await runBoardImport({ from: "docs" }, deps)).toBe(0);
     said();
-    const ctx = boardContext({ dir: path.join(root, "docs", "codelead", "board"), root, home: "/home/tester" });
+    const ctx = boardContext({ dir: path.join(root, "docs", "pinboard"), root, home: "/home/tester" });
     expect(getCard(ctx, 1).card).toMatchObject({
       type: "review",
       title: "Two paths",
@@ -211,7 +211,7 @@ describe("the import of today's documents", () => {
   it("reads a plan only when it is named: no document name of one project stands in for it, and the help says --from is required", async () => {
     // The folder holds the plan, but it is not named: only the two documents are read, and the mapping says how to add a plan.
     const { root, deps, said } = await workspace();
-    const ctx = boardContext({ dir: path.join(root, "docs", "codelead", "board"), root, home: "/home/tester" });
+    const ctx = boardContext({ dir: path.join(root, "docs", "pinboard"), root, home: "/home/tester" });
     const result = importDocuments(ctx, { from: path.join(root, "docs"), dryRun: true });
     expect(result.planNamed).toBe(false);
     expect(result.sources.map((source) => source.source)).toEqual(["docs/PINNED.md", "docs/DECISIONS-PENDING.md"]);

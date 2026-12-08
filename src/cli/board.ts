@@ -11,7 +11,9 @@ import {
   viewAttachment,
   workspaceOf,
   DEFAULT_CHECK_MINUTES,
+  boardFolders,
   boardLocation,
+  BoardRefusal,
   checkBoard,
   colorName,
   columnOf,
@@ -64,6 +66,8 @@ import {
   scheduleCardOf,
   utcWords,
   weekdaysOf,
+  twoBoardsWords,
+  PACKAGE_COMMAND,
   type ScheduleCardInput,
   type ScheduleChanges,
   type ScheduleRule,
@@ -88,7 +92,7 @@ import { createBoardServer, ensurePageBuilt, pageLocation, personOf, type Schedu
 import { consoleLog, type BoardLog } from "./log.js";
 
 /**
- * `pinboard …` (or a host's `board …`, as `codelead board …`): Pinboard from a terminal, for a
+ * `pinboard …` (or a host's `board …`, as `acme board …`): Pinboard from a terminal, for a
  * person or an agent. Every command reads and writes the board's files through the core
  * (src/core), the same way the page does, and refuses what the board's rules refuse. It never calls
  * a model and never runs code.
@@ -99,8 +103,14 @@ import { consoleLog, type BoardLog } from "./log.js";
  */
 export interface BoardCliDependencies {
   cwd?: () => string;
-  /** The words a person types for this command, as `init` quotes them in what to tell the agent: `pinboard`, `codelead board`; CodeLead's when not given. */
+  /** The words a person types for this command, as `init` quotes them in what to tell the agent and a refusal names them: `pinboard` when not given, or a host's (`acme board`). */
   command?: string;
+  /**
+   * The host's own folder for a board, relative to the repository's root (`docs/codelead/board`): a
+   * new board goes there, and a board is looked for there first, then in `docs/pinboard` and
+   * `docs/codelead/board`. `docs/pinboard` when not given.
+   */
+  folder?: string;
   /** Where the command's words go, line by line; the log's `say` when not given. */
   output?: (line: string) => void;
   now?: () => Date;
@@ -314,16 +324,47 @@ export const DEFAULT_BOARD_PORT = 7414;
 
 class UsageError extends Error {}
 
-function contextFor(options: Common, dependencies: BoardCliDependencies): BoardContext {
+/**
+ * What a command does with the board it finds, for the rule on two boards in one repository: `read`
+ * reads it (list, show, validate, the list of schedules); `write` may write to it (every other
+ * command, `check` too: it records what it saw); `init` makes one.
+ */
+type BoardUse = "read" | "write" | "init";
+
+/**
+ * The board a command works on: `--board` when given, else the board of the repository the command
+ * runs in (`boardLocation`: the host's folder first when it names one, then docs/pinboard, then
+ * docs/codelead/board; where none holds a board, the first of them, where `init` makes one).
+ *
+ * When two of those folders hold a board and no `--board` is given, nothing is picked silently: a
+ * command that reads reads the first and says so on the log's warning line; a command that may write
+ * is refused (`two-boards`, exit 2), with the words of how to choose.
+ */
+function contextFor(options: Common, dependencies: BoardCliDependencies, use: BoardUse = "write"): BoardContext {
   const cwd = dependencies.cwd?.() ?? process.cwd();
-  const location = options.board ? { dir: path.resolve(cwd, options.board) } : boardLocation(cwd);
+  const command = dependencies.command ?? PACKAGE_COMMAND;
+  let found: { dir: string; root?: string };
+  if (options.board) found = { dir: path.resolve(cwd, options.board) };
+  else {
+    const location = boardLocation(cwd, dependencies.folder !== undefined ? { folder: dependencies.folder } : {});
+    if (!location.found && use !== "init") {
+      const folders = boardFolders(dependencies.folder).join(" or ");
+      throw new BoardRefusal("no-board", `No board here: there is no board.json in ${folders} of ${location.root}. Run \`${command} init\` there to make one, or give --board <folder> to name a board's folder.`);
+    }
+    if (location.others.length > 0 && use !== "init") {
+      if (use === "write") throw new BoardRefusal("two-boards", twoBoardsWords(location, { command, read: false, from: cwd }));
+      (dependencies.log ?? consoleLog).warn(twoBoardsWords(location, { command, read: true, from: cwd }));
+    }
+    found = { dir: location.dir, root: location.root };
+  }
   return boardContext({
-    dir: location.dir,
-    ...("root" in location ? { root: location.root } : {}),
+    dir: found.dir,
+    ...(found.root !== undefined ? { root: found.root } : {}),
     ...(dependencies.home ? { home: dependencies.home } : {}),
     ...(dependencies.now ? { now: dependencies.now } : {}),
     ...(dependencies.sanitizer ? { sanitizer: dependencies.sanitizer } : {}),
-    ...(dependencies.zone ? { zone: dependencies.zone } : {})
+    ...(dependencies.zone ? { zone: dependencies.zone } : {}),
+    command
   });
 }
 
@@ -335,10 +376,10 @@ function outputOf(dependencies: BoardCliDependencies): (line: string) => void {
 }
 
 /** Runs a command: a refusal is printed in its own words (JSON with --json) and becomes the exit code. */
-async function run(options: Common, dependencies: BoardCliDependencies, work: (ctx: BoardContext, output: (line: string) => void) => number): Promise<number> {
+async function run(options: Common, dependencies: BoardCliDependencies, work: (ctx: BoardContext, output: (line: string) => void) => number, use: BoardUse = "write"): Promise<number> {
   const output = outputOf(dependencies);
   try {
-    return work(contextFor(options, dependencies), output);
+    return work(contextFor(options, dependencies, use), output);
   } catch (error) {
     if (error instanceof UsageError) {
       output(options.json ? JSON.stringify({ refused: "usage", message: error.message }) : error.message);
@@ -547,7 +588,7 @@ export async function runBoardInit(options: BoardInitOptions, dependencies: Boar
     const defaults = defaultParticipants();
     const participants = [...(persons.length > 0 ? persons : defaults.filter((entry) => entry.kind === "person")), ...(agents.length > 0 ? agents : defaults.filter((entry) => entry.kind === "agent"))];
     // AGENTS.md names the same commands as the paragraph for the agent: the words of the program that runs init.
-    const command = dependencies.command ?? "codelead board";
+    const command = dependencies.command ?? PACKAGE_COMMAND;
     const written = initBoard(ctx, { ...(options.name ? { name: options.name } : {}), participants, command });
     const where = path.relative(dependencies.cwd?.() ?? process.cwd(), ctx.dir) || ".";
     const tell = tellTheAgent(path.relative(ctx.root, ctx.dir).split(path.sep).join("/"), participants.filter((entry) => entry.kind === "agent"), DEFAULT_CHECK_MINUTES, command);
@@ -564,7 +605,7 @@ export async function runBoardInit(options: BoardInitOptions, dependencies: Boar
           ].join("\n")
     );
     return 0;
-  });
+  }, "init");
 }
 
 /**
@@ -598,7 +639,7 @@ function sinceOf(text: string): string {
 
 export async function runBoardCheck(options: BoardCheckOptions, dependencies: BoardCliDependencies = {}): Promise<number> {
   return run(options, dependencies, (ctx, output) => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     const as = options.as ?? config.participants.find((entry) => entry.kind === "person")?.id ?? config.participants[0]!.id;
     if (options.since !== undefined && options.ack) throw new UsageError("check takes --since or --ack, not both: --since looks from a time and leaves the cursor where it is.");
     const from = options.since === undefined ? undefined : sinceOf(options.since);
@@ -699,7 +740,7 @@ export async function runBoardList(options: BoardListOptions, dependencies: Boar
     for (const entry of view.unreadable) lines.push(`Not a card the board can read: ${entry.file} (${entry.problems.join("; ")})`);
     output(lines.join("\n"));
     return 0;
-  });
+  }, "read");
 }
 
 export async function runBoardShow(id: string, options: BoardShowOptions, dependencies: BoardCliDependencies = {}): Promise<number> {
@@ -758,7 +799,7 @@ export async function runBoardShow(id: string, options: BoardShowOptions, depend
     for (const comment of card.thread) lines.push("", `### ${comment.author} · ${comment.at}`, comment.body);
     output(lines.join("\n"));
     return 0;
-  });
+  }, options.as === undefined ? "read" : "write");
 }
 
 /** The options of `new` that make one card; a batch takes them from its file. */
@@ -798,7 +839,7 @@ function newBatch(ctx: BoardContext, as: string, file: string, options: BoardNew
     output(JSON.stringify(result, null, 2));
     return 0;
   }
-  const { config } = readBoardConfig(ctx.dir);
+  const { config } = readBoardConfig(ctx.dir, ctx.command);
   const count = `${result.cards.length} card${result.cards.length === 1 ? "" : "s"}`;
   const lines = [result.dryRun ? `Would create ${count} from ${file}; nothing was written:` : `Created ${count} from ${file}:`];
   for (const card of result.cards) lines.push(...batchLines(card, config));
@@ -828,7 +869,7 @@ export async function runBoardNew(options: BoardNewOptions, dependencies: BoardC
       ...(fields ? { fields } : {})
     };
     const result = createCards(ctx, as, [input], { ...(options.dryRun ? { dryRun: true } : {}), ...homePaths(options) })[0]!;
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     const made = `#${String(result.card.id)} (${result.card.type}) in ${columnName(config, result.card.column)}: ${result.card.title}`;
     if (options.dryRun) {
       const rewritten = rewrittenBy(result.events);
@@ -864,7 +905,7 @@ export async function runBoardMove(id: string | string[], options: BoardMoveOpti
     const as = need(options.as, "move needs --as <participant>: who moves the card.");
     if (ids.length > 1) {
       // Several cards: each moved through the core, in order; they keep that order in the column.
-      const { config } = readBoardConfig(ctx.dir);
+      const { config } = readBoardConfig(ctx.dir, ctx.command);
       const operation: BulkOperation = { kind: "move", to, ...(options.comment !== undefined ? { comment: options.comment } : {}) };
       const results = bulkWrite(ctx, { as, operation, ids, ...homePaths(options) });
       const target = columnName(config, columnOf(config, to)?.id ?? to);
@@ -884,7 +925,7 @@ export async function runBoardMove(id: string | string[], options: BoardMoveOpti
       ...(options.ifUpdated ? { expectUpdated: options.ifUpdated } : {}),
       ...homePaths(options)
     });
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     const moved = result.events.some((event) => event.kind === "item.moved");
     const commented = result.events.some((event) => event.kind === "comment.added");
     const words = moved
@@ -923,7 +964,7 @@ export async function runBoardTake(options: BoardTakeOptions, dependencies: Boar
       output(JSON.stringify(result, null, 2));
       return 0;
     }
-    const command = dependencies.command ?? "codelead board";
+    const command = dependencies.command ?? PACKAGE_COMMAND;
     const lines = result.swept.map((entry) => `Back to Ready first: #${String(entry.card)} ${entry.title} (the claim of ${entry.holder} ran out at ${entry.until}).`);
     if (!result.given) {
       output([...lines, result.message].join("\n"));
@@ -970,7 +1011,7 @@ export async function runBoardRelease(id: string, options: BoardReleaseOptions, 
     const as = need(options.as, "release needs --as <agent>: the agent that holds the card.");
     const reason = need(options.reason, 'release needs --reason <text>: why the card goes back (the person reads it in the card\'s thread), as --reason "The tests need a database this machine does not have."');
     const result = releaseCard(ctx, cardId, { as, reason, ...homePaths(options) });
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     output(writeSummary(result, options.json, `Gave #${String(result.card.id)} back to ${columnName(config, result.card.column)}, with the reason in its thread.`));
     return 0;
   });
@@ -983,7 +1024,7 @@ export async function runBoardArchive(id: string | string[], options: BoardArchi
     oneCardOnly(ids, options);
     const verb = back ? "unarchive" : "archive";
     const as = need(options.as, `${verb} needs --as <person>: who ${back ? "brings the card back" : "archives the card"} (a person; agents do not).`);
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     if (ids.length > 1) {
       const results = bulkWrite(ctx, { as, operation: { kind: back ? "unarchive" : "archive" }, ids });
       return bulkSummary(results, options.json, back ? "Brought back to the board" : "Archived", (result) => {
@@ -1073,7 +1114,7 @@ export async function runBoardSet(id: string | string[], options: BoardSetOption
 
 export async function runBoardValidate(options: Common, dependencies: BoardCliDependencies = {}): Promise<number> {
   return run(options, dependencies, (ctx, output) => {
-    if (!fs.existsSync(path.join(ctx.dir, "board.json"))) readBoardConfig(ctx.dir);
+    if (!fs.existsSync(path.join(ctx.dir, "board.json"))) readBoardConfig(ctx.dir, ctx.command);
     const result = validateBoard(ctx);
     if (options.json) {
       output(JSON.stringify(result, null, 2));
@@ -1089,7 +1130,7 @@ export async function runBoardValidate(options: Common, dependencies: BoardCliDe
     }
     output([`The board has ${result.problems.length} problem${result.problems.length === 1 ? "" : "s"} (${counts}):`, ...result.problems.map((problem) => `  ${problem.file}: ${problem.message}`), ...notes].join("\n"));
     return 1;
-  });
+  }, "read");
 }
 
 /**
@@ -1099,12 +1140,12 @@ export async function runBoardValidate(options: Common, dependencies: BoardCliDe
  */
 export async function runBoardAddReady(options: Common, dependencies: BoardCliDependencies = {}): Promise<number> {
   return run(options, dependencies, (ctx, output) => {
-    const result = addReadyColumn(ctx, { command: dependencies.command ?? "codelead board" });
+    const result = addReadyColumn(ctx, { command: dependencies.command ?? PACKAGE_COMMAND });
     if (options.json) {
       output(JSON.stringify(result, null, 2));
       return 0;
     }
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     const after = result.after !== undefined ? columnName(config, result.after) : undefined;
     const before = result.before !== undefined ? columnName(config, result.before) : undefined;
     const where = after && before ? `between ${after} and ${before}` : after ? `after ${after}` : before ? `before ${before}` : "the only column";
@@ -1138,7 +1179,7 @@ export async function runBoardImport(options: BoardImportOptions, dependencies: 
       ...(options.workspace ? { workspace: path.resolve(cwd, options.workspace) } : {}),
       ...(options.dryRun ? { dryRun: true } : {})
     });
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     output(options.json ? JSON.stringify(result, null, 2) : formatImportMapping(result, config).join("\n"));
     return 0;
   });
@@ -1226,7 +1267,7 @@ export async function runBoardSchedules(options: Common, dependencies: BoardCliD
       output(JSON.stringify(listing, null, 2));
       return 0;
     }
-    const command = dependencies.command ?? "codelead board";
+    const command = dependencies.command ?? PACKAGE_COMMAND;
     const lines: string[] = [];
     if (listing.schedules.length === 0 && listing.unreadable.length === 0) {
       lines.push(`This board has no schedules. \`${command} schedules add <name> --as <person> …\` makes one (\`${command} schedules add --help\` says how): at its times it puts a card in Ready.`);
@@ -1234,7 +1275,7 @@ export async function runBoardSchedules(options: Common, dependencies: BoardCliD
       output(lines.join("\n"));
       return 0;
     }
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     const count = listing.schedules.length;
     lines.push(`${count} schedule${count === 1 ? "" : "s"}, each time in its zone and in UTC:`);
     for (const schedule of listing.schedules) {
@@ -1253,7 +1294,7 @@ export async function runBoardSchedules(options: Common, dependencies: BoardCliD
     if (listing.ready === undefined) lines.push("", `This board has no Ready column, so no schedule makes a card: \`${command} add-ready\` gives it one.`);
     output(lines.join("\n"));
     return 0;
-  });
+  }, "read");
 }
 
 /**
@@ -1283,7 +1324,7 @@ export async function runBoardScheduleAdd(name: string, options: BoardScheduleOp
       output(JSON.stringify({ ...(options.dryRun ? { dryRun: true } : {}), ...result }, null, 2));
       return 0;
     }
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, ctx.command);
     const ready = columnName(config, "ready");
     const schedule = result.schedule;
     const said = `the schedule ${schedule.name}: ${ruleWords(schedule.rule)} (${schedule.zone})`;
@@ -1434,7 +1475,7 @@ export async function runBoardServe(options: BoardServeOptions, dependencies: Bo
   let server: ReturnType<typeof createBoardServer>;
   try {
     ctx = contextFor(options, dependencies);
-    readBoardConfig(ctx.dir);
+    readBoardConfig(ctx.dir, ctx.command);
     let pageDir = dependencies.pageDir;
     if (pageDir === undefined) {
       const location = pageLocation();
@@ -1453,7 +1494,7 @@ export async function runBoardServe(options: BoardServeOptions, dependencies: Bo
       pageDir,
       ...(dependencies.settleMs !== undefined ? { settleMs: dependencies.settleMs } : {}),
       // What the page says to run (`… add-ready` on a board without Ready), in the words this command tree is typed with.
-      command: dependencies.command ?? "codelead board",
+      command: dependencies.command ?? PACKAGE_COMMAND,
       log: (line) => output(line)
     });
   } catch (error) {
@@ -1472,7 +1513,7 @@ export async function runBoardServe(options: BoardServeOptions, dependencies: Bo
     }
   }
 
-  const person = personOf(readBoardConfig(ctx.dir).config);
+  const person = personOf(readBoardConfig(ctx.dir, ctx.command).config);
   const where = path.relative(cwd, ctx.dir) || ".";
   output(
     options.json
@@ -1519,8 +1560,9 @@ export async function runBoardServe(options: BoardServeOptions, dependencies: Bo
 
 const collect = (value: string, previous: string[] = []): string[] => [...previous, value];
 
-function common(command: Command): Command {
-  return command.option("--board <dir>", "the board folder (default: docs/codelead/board of the repository you are in)").option("--json", "print JSON");
+/** `--board` and `--json`, on every command; the help names where the board is looked for (the host's folder first). */
+function common(command: Command, folder?: string): Command {
+  return command.option("--board <dir>", `the board folder (default: the board in ${boardFolders(folder).join(" or ")} of the repository you are in)`).option("--json", "print JSON");
 }
 
 /** `--rewrite-paths`, on every command that writes a card's text. */
@@ -1532,37 +1574,47 @@ function rewritable(command: Command): Command {
 }
 
 /**
- * What a host gives the command tree: its name (`board` under a host's program, as `codelead
- * board`; `pinboard` as the package's own bin), its log, and its sanitizer for the guard. Each is
- * the package's own when not given.
+ * What a host gives the command tree: its name (`board` under a host's program, as `acme board`;
+ * `pinboard` as the package's own bin), its words, its folder for a board, its log, and its sanitizer
+ * for the guard. Each is the package's own when not given.
  */
 export interface BoardHost {
   /** The command's name: "board" when not given. */
   name?: string;
-  /** The words a person types for it, as `init` quotes them (`codelead board`): the name when not given, or `codelead board` for the default name. */
+  /** The words a person types for it, as `init` quotes them and a refusal names them (`acme board`): the name when not given, or `pinboard` for the default name. */
   command?: string;
+  /**
+   * The host's own folder for a board, relative to the repository's root (`docs/codelead/board`): a
+   * new board goes there, and a board is looked for there first, then in `docs/pinboard` and
+   * `docs/codelead/board`. `docs/pinboard` when not given.
+   */
+  folder?: string;
   /** Where the commands' words go (`say`) and what goes wrong outside them (`warn`); the console when not given. */
   log?: BoardLog;
   /** Makes the sanitizer the guard finds secrets and machine paths with; the board's own (core/sanitize.ts) when not given. */
   sanitizer?: SanitizerFactory;
 }
 
-/** The dependencies every command of a host's tree runs with; the command's words are the host's `command`, else its name (`pinboard`), else CodeLead's `codelead board`. */
+/** The dependencies every command of a host's tree runs with; the command's words are the host's `command`, else its name (`pinboard`), else `pinboard`. */
 function hostDependencies(host: BoardHost): BoardCliDependencies {
-  const command = host.command ?? (host.name !== undefined && host.name !== "board" ? host.name : "codelead board");
-  return { command, ...(host.log ? { log: host.log } : {}), ...(host.sanitizer ? { sanitizer: host.sanitizer } : {}) };
+  const command = host.command ?? (host.name !== undefined && host.name !== "board" ? host.name : PACKAGE_COMMAND);
+  // A folder that is not one is refused here, when the host makes its tree, not at a person's first command.
+  const folder = host.folder === undefined ? undefined : boardFolders(host.folder)[0];
+  return { command, ...(folder !== undefined ? { folder } : {}), ...(host.log ? { log: host.log } : {}), ...(host.sanitizer ? { sanitizer: host.sanitizer } : {}) };
 }
 
 /** The command tree (`board`, or the host's name): one command per action; each hands its options to its `runBoard…` function. */
 export function createBoardCommand(host: BoardHost = {}): Command {
-  const board = new Command(host.name ?? "board").description("Pinboard: the board between you and your coding agents, kept as files in docs/codelead/board (cards with threads, an event log, cursors)");
   const deps = hostDependencies(host);
+  const board = new Command(host.name ?? "board").description(
+    `Pinboard: the board between you and your coding agents, kept as files in the repository (cards with threads, an event log, cursors); a new board goes in ${boardFolders(deps.folder)[0]}`
+  );
   const exit = (code: number): void => {
     process.exitCode = code;
   };
 
   board.addCommand(
-    common(new Command("init"))
+    common(new Command("init"), deps.folder)
       .description("Create the board folder in this repository: board.json, AGENTS.md, events.jsonl, .gitignore, items/, cursors/")
       .option("--name <name>", "the board's name (default: <repository>-workspace)")
       .option("--person <id[:Name]>", "a person of the board (repeatable; default: this machine's user)", collect)
@@ -1570,7 +1622,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (options: BoardInitOptions) => exit(await runBoardInit(options, deps)))
   );
   board.addCommand(
-    common(new Command("check"))
+    common(new Command("check"), deps.folder)
       .description("What changed since your cursor: the events by others, grouped by card, what is addressed to you (an @mention of you) first, then the decisions recorded in a card's fields; --ack moves the cursor to the end")
       .option("--as <participant>", "whose cursor (default: the board's first person)")
       .option("--ack", "move the cursor to the end of the log once read")
@@ -1578,7 +1630,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (options: BoardCheckOptions) => exit(await runBoardCheck(options, deps)))
   );
   board.addCommand(
-    common(new Command("list"))
+    common(new Command("list"), deps.folder)
       .description("The cards by column; filters keep the columns and show matching of total")
       .option("--column <column>", "one column (its id or name)")
       .option("--tag <tag>", "cards with this tag (repeatable: every tag)", collect)
@@ -1588,14 +1640,14 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (options: BoardListOptions) => exit(await runBoardList(options, deps)))
   );
   board.addCommand(
-    common(new Command("show"))
+    common(new Command("show"), deps.folder)
       .description("One card: its fields, relations (both ways), attachments, description and thread")
       .argument("<id>", "the card's id (42 or #42)")
       .option("--as <participant>", "record that you opened it: its events up to now are seen")
       .action(async (id: string, options: BoardShowOptions) => exit(await runBoardShow(id, options, deps)))
   );
   board.addCommand(
-    rewritable(common(new Command("new")))
+    rewritable(common(new Command("new"), deps.folder))
       .description("Create a card (the id from nextId), tagged by:<participant>, with its event; or every card of a markdown file (--batch), all or none")
       .option("--as <participant>", "who creates it")
       .option("--type <type>", "question, decision, task, idea, review or note")
@@ -1615,7 +1667,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (options: BoardNewOptions) => exit(await runBoardNew(options, deps)))
   );
   board.addCommand(
-    rewritable(common(new Command("reply")))
+    rewritable(common(new Command("reply"), deps.folder))
       .description("Append a comment to a card's thread, with its event")
       .argument("<id>", "the card's id")
       .option("--as <participant>", "who writes it")
@@ -1625,7 +1677,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (id: string, options: BoardReplyOptions) => exit(await runBoardReply(id, options, deps)))
   );
   board.addCommand(
-    rewritable(common(new Command("move")))
+    rewritable(common(new Command("move"), deps.folder))
       .description(
         "Move one card, or several, to a column (an agent: only into agents.mayMoveTo, never a person's column, never out of Ready: take gives an agent its card); into Ready only a card that says how to tell it is done, what it may touch and its limit; several cards keep their order there, and a refusal of one leaves the others moved"
       )
@@ -1637,7 +1689,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (ids: string[], options: BoardMoveOptions) => exit(await runBoardMove(ids, options, deps)))
   );
   board.addCommand(
-    rewritable(common(new Command("set")))
+    rewritable(common(new Command("set"), deps.folder))
       .description(
         "Change the title, description, type, tags, relations, attachments, status line, colour or fields of one card, or of several (the same change on each), each change with its event: what the page's edit of a card does"
       )
@@ -1671,7 +1723,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (ids: string[], options: BoardSetOptions) => exit(await runBoardSet(ids, options, deps)))
   );
   board.addCommand(
-    common(new Command("take"))
+    common(new Command("take"), deps.folder)
       .description(
         "An agent asks the board for its card: the next Ready card it may work (its own for:<agent> cards first, then any agent's, top of Ready first), moved to In progress and held for it by a claim it renews while it works; or none, and why"
       )
@@ -1680,7 +1732,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (options: BoardTakeOptions) => exit(await runBoardTake(options, deps)))
   );
   board.addCommand(
-    common(new Command("renew"))
+    common(new Command("renew"), deps.folder)
       .description("The agent that holds a card extends its claim while it works: it runs the lease again from now")
       .argument("<id>", "the card's id")
       .option("--as <agent>", "the agent that holds the card")
@@ -1688,7 +1740,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (id: string, options: BoardRenewOptions) => exit(await runBoardRenew(id, options, deps)))
   );
   board.addCommand(
-    rewritable(common(new Command("release")))
+    rewritable(common(new Command("release"), deps.folder))
       .description("The agent that holds a card gives it back: it returns to Ready, with the reason in its thread (the person moves a card instead)")
       .argument("<id>", "the card's id")
       .option("--as <agent>", "the agent that holds the card")
@@ -1696,7 +1748,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (id: string, options: BoardReleaseOptions) => exit(await runBoardRelease(id, options, deps)))
   );
   board.addCommand(
-    common(new Command("archive"))
+    common(new Command("archive"), deps.folder)
       .description("Archive one card, or several (a person only): each leaves the board and stays in its file, searchable; `unarchive` brings it back")
       .argument("<ids...>", "the card's id, or several ids (3 4 7)")
       .option("--as <person>", "who archives it (a person)")
@@ -1704,7 +1756,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (ids: string[], options: BoardArchiveOptions) => exit(await runBoardArchive(ids, options, deps)))
   );
   board.addCommand(
-    common(new Command("unarchive"))
+    common(new Command("unarchive"), deps.folder)
       .description("Bring one archived card, or several, back to the board, into the column each was archived from (a person only)")
       .argument("<ids...>", "the card's id, or several ids (3 4 7)")
       .option("--as <person>", "who brings it back (a person)")
@@ -1712,19 +1764,19 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (ids: string[], options: BoardArchiveOptions) => exit(await runBoardArchive(ids, options, deps, true)))
   );
   board.addCommand(
-    common(new Command("validate"))
+    common(new Command("validate"), deps.folder)
       .description("Check every file of the board; exit 1 with the reasons when something is wrong")
       .action(async (options: Common) => exit(await runBoardValidate(options, deps)))
   );
   board.addCommand(
-    common(new Command("add-ready"))
+    common(new Command("add-ready"), deps.folder)
       .description(
         "Give a board made before the Ready column that column: where you put a card an agent may pick up by itself; AGENTS.md is written again when it is still the package's text; no card moves"
       )
       .action(async (options: Common) => exit(await runBoardAddReady(options, deps)))
   );
   board.addCommand(
-    common(new Command("import"))
+    common(new Command("import"), deps.folder)
       .description("Turn PINNED.md, DECISIONS-PENDING.md and, with --plan, a plan's status table into cards, once, and print the mapping to check")
       .option("--from <folder>", "required: the folder that holds PINNED.md and DECISIONS-PENDING.md, as docs")
       .option("--as <person>", "who imports (default: the board's first person)")
@@ -1736,7 +1788,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (options: BoardImportOptions) => exit(await runBoardImport(options, deps)))
   );
   board.addCommand(
-    common(new Command("tidy"))
+    common(new Command("tidy"), deps.folder)
       .description("Once the import is done: strip from each imported card's description the opening repetition of its title in bold")
       .option("--imported", "the cards board.json's imports lists (the only tidy there is)")
       .option("--as <participant>", "who changes them (default: the board's first person)")
@@ -1770,13 +1822,13 @@ export function createBoardCommand(host: BoardHost = {}): Command {
     "The board's schedules, each a person's standing ask that puts a card in Ready at its times (made, changed, paused, resumed and removed by a person; `schedules run` makes what is due); alone, the list"
   );
   schedules.addCommand(
-    common(new Command("list"))
+    common(new Command("list"), deps.folder)
       .description("The schedules: each one's rule, the next time it is due in its zone and in UTC, whether it is paused, and the last card it made")
       .action(async (options: Common) => exit(await runBoardSchedules(options, deps))),
     { isDefault: true }
   );
   schedules.addCommand(
-    template(when(common(new Command("add"))))
+    template(when(common(new Command("add"), deps.folder)))
       .description("Make a schedule (a person only): when it is due, and the card it puts in Ready then, which must say how to tell it is done, what it may touch and its limit")
       .argument("<name>", "the schedule's name: a short word of lower-case letters, digits and -, as check-deps")
       .option("--as <person>", "who makes it (a person)")
@@ -1785,7 +1837,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
       .action(async (name: string, options: BoardScheduleOptions) => exit(await runBoardScheduleAdd(name, options, deps)))
   );
   schedules.addCommand(
-    template(when(common(new Command("change"))))
+    template(when(common(new Command("change"), deps.folder)))
       .description("Change a schedule (a person only): a new rule or zone counts its times from now; a new card is checked as a new schedule's")
       .argument("<name>", "the schedule's name")
       .option("--as <person>", "who changes it (a person)")
@@ -1799,7 +1851,7 @@ export function createBoardCommand(host: BoardHost = {}): Command {
     ["remove", "Remove a schedule (a person only): its file goes; the cards it made stay"]
   ] as const) {
     schedules.addCommand(
-      common(new Command(verb))
+      common(new Command(verb), deps.folder)
         .description(words)
         .argument("<name>", "the schedule's name")
         .option("--as <person>", "who does it (a person)")
@@ -1807,13 +1859,13 @@ export function createBoardCommand(host: BoardHost = {}): Command {
     );
   }
   schedules.addCommand(
-    common(new Command("run"))
+    common(new Command("run"), deps.folder)
       .description("Make, once, the card of each schedule that is due now, and say what was done, or that nothing is due and when the next is (the page's process does it by itself while it runs)")
       .action(async (options: Common) => exit(await runBoardSchedulesRun(options, deps)))
   );
   board.addCommand(schedules);
   board.addCommand(
-    common(new Command("serve"))
+    common(new Command("serve"), deps.folder)
       .description("Serve the board's page on this machine (127.0.0.1 only): the columns, the cards and their threads, the notifications, live as the files change")
       .option("--port <port>", `the port (default ${DEFAULT_BOARD_PORT}, or a free one when it is taken; 0: a free one)`)
       .option("--open", "open the page in the browser")

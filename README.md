@@ -19,7 +19,7 @@ The package holds:
 
 - **the core** (`src/core`): the files of a board and every rule about them;
 - **the command line** (`src/cli`): the `pinboard` bin, and the same command tree as a factory
-  a host adds to its own program (CodeLead adds it as `codelead board`);
+  a host adds to its own program (as `acme board`, say);
 - **the page's process** (`src/server`): the board's page and its HTTP API on 127.0.0.1;
 - **the page** (`src/page`): a React app built with Vite;
 - **the import** (`src/import`): a project's `PINNED.md`, `DECISIONS-PENDING.md` and its plan's
@@ -67,9 +67,8 @@ practice three parties touch it, each in its own way:
 - **The command line** stays for whoever prefers it, and for the few things the page does not
   do (several cards from a file, an import, `validate`).
 
-Choose **Send to CodeLead** on a card to add `for:codelead` without moving it; **Take back from CodeLead** removes the tag.
-The blue **CodeLead** badge follows the card through its columns, and the **For CodeLead** filter finds tagged cards across the board.
-The queue is yours to fill: the commands refuse an agent that adds the tag (CodeLead itself may).
+CodeLead is the publisher's own agent, not released yet. The page offers it (**Send to CodeLead**,
+the **For CodeLead** filter) only on a board CodeLead takes part in; no other board names it.
 
 Everything below was run as written, on an empty repository called `my-app`, with one person
 (`robin`) and one agent (`claude`). The outputs are the commands' own.
@@ -77,7 +76,7 @@ Everything below was run as written, on an empty repository called `my-app`, wit
 ### Setting up, once
 
 **1. Create the board.** One command in the repository, or ask the agent to do it ("set up a
-Pinboard in this repository with `pinboard init`, then read `docs/codelead/board/AGENTS.md`"):
+Pinboard in this repository with `pinboard init`, then read `docs/pinboard/AGENTS.md`"):
 
 ```sh
 cd my-app
@@ -85,12 +84,12 @@ pinboard init --person robin:Robin
 ```
 
 ```
-Board created in docs/codelead/board: board.json, AGENTS.md, events.jsonl, .gitignore, items/, cursors/.
-Participants: robin (person), claude (agent). Agents read docs/codelead/board/AGENTS.md.
+Board created in docs/pinboard: board.json, AGENTS.md, events.jsonl, .gitignore, items/, cursors/.
+Participants: robin (person), claude (agent). Agents read docs/pinboard/AGENTS.md.
 
 Tell the agent, once, in the file it reads at the start of every session (CLAUDE.md, a root AGENTS.md or the like):
-  This repository has a Pinboard in docs/codelead/board. Read docs/codelead/board/AGENTS.md once per session, take part as `claude`, and run `pinboard check --as claude` at the start of the session and whenever asked; check again every 30 minutes while the session runs where you have a timer (Claude Code: `/loop 30m pinboard check --as claude`).
-Before that file says it, the first session starts with one sentence to the agent: "Read docs/codelead/board/AGENTS.md and check the board as claude."
+  This repository has a Pinboard in docs/pinboard. Read docs/pinboard/AGENTS.md once per session, take part as `claude`, and run `pinboard check --as claude` at the start of the session and whenever asked; check again every 30 minutes while the session runs where you have a timer (Claude Code: `/loop 30m pinboard check --as claude`).
+Before that file says it, the first session starts with one sentence to the agent: "Read docs/pinboard/AGENTS.md and check the board as claude."
 ```
 
 Without `--person`, the person is this machine's user; without `--agent`, the agent is
@@ -101,7 +100,7 @@ second person. All of it can be changed later in `board.json`.
 agent reads at the start of every session (`CLAUDE.md`, a root `AGENTS.md`, or the like):
 
 ```
-This repository has a Pinboard in docs/codelead/board. Read docs/codelead/board/AGENTS.md
+This repository has a Pinboard in docs/pinboard. Read docs/pinboard/AGENTS.md
 once per session, take part as `claude`, and run `pinboard check --as claude` at the start
 of the session and whenever asked; check again every 30 minutes while the session runs
 where you have a timer (Claude Code: `/loop 30m pinboard check --as claude`).
@@ -113,7 +112,7 @@ From then on every session starts the cycle by itself. There is no prompt to typ
 one sentence from you. `init` printed it too:
 
 ```
-Read docs/codelead/board/AGENTS.md and check the board as claude.
+Read docs/pinboard/AGENTS.md and check the board as claude.
 ```
 
 **About "every 30 minutes".** An agent has no clock of its own: it checks when a session
@@ -122,7 +121,7 @@ offers: in Claude Code, `/loop 30m pinboard check --as claude`, which ends with 
 Codex and others have their own, or none. The interval is `check.intervalMinutes` in
 `board.json`.
 
-`docs/codelead/board/AGENTS.md` holds the rest: the columns, what an agent may do, how to
+`docs/pinboard/AGENTS.md` holds the rest: the columns, what an agent may do, how to
 check, reply, propose and record work. It was written for an agent that has never seen a board.
 
 **3. Start the page.** The last command you type:
@@ -135,14 +134,14 @@ It prints the page's address (`http://127.0.0.1:7414/`, or another port when tha
 taken) and, with `--open`, opens it in your browser. Leave it running in a terminal tab for as
 long as you like, days included: it picks up what the agent and the editor write to the files.
 If it stops, the same command brings it back. A host program gives it under its own name
-(CodeLead: `codelead board serve --open`).
+(as `acme board serve --open`).
 
 **4. Commit the board folder**, or let the agent do it: the cards, the log and `AGENTS.md`
-travel with the repository; the cursors and the lock do not (`docs/codelead/board/.gitignore`
+travel with the repository; the cursors and the lock do not (`docs/pinboard/.gitignore`
 keeps them out).
 
 ```sh
-git add docs/codelead/board
+git add docs/pinboard
 git commit -m "board: init"
 ```
 
@@ -158,7 +157,7 @@ read and write too.
 
 ```
 Pinboard: http://127.0.0.1:7414/
-The board in docs/codelead/board, as Robin. The page writes the board's files through the same rules as these commands; Ctrl+C stops it.
+The board in docs/pinboard, as Robin. The page writes the board's files through the same rules as these commands; Ctrl+C stops it.
 ```
 
 Open that address in your browser (`pinboard serve --open` opens it for you). The page is
@@ -258,7 +257,7 @@ $ pinboard move 3 --to ready --as claude
 Refused: claude is an agent and may not move a card into Ready (a person's column); an agent may move a card into Inbox, Backlog, Ideas, In progress, For review. Nothing was written.
 
 $ pinboard move 3 --to in-progress --as claude
-Refused: claude is an agent and does not move a card out of Ready (#3 into In progress): an agent asks the board for its card with `codelead board take --as claude`, which gives it the next card it may work, held for it in In progress. Nothing was written.
+Refused: claude is an agent and does not move a card out of Ready (#3 into In progress): an agent asks the board for its card with `pinboard take --as claude`, which gives it the next card it may work, held for it in In progress. Nothing was written.
 ```
 
 With `--json`, the refusal of the check carries its parts: `"refused": "ready"`, the `card`, and
@@ -276,8 +275,7 @@ No card was moved.
 
 When `AGENTS.md` was changed by hand, it is left as it is, and the command prints the lines to add.
 Until the column is there, the page's move menus say what to run. A board made earlier may also
-have the old column "Queued for CodeLead" (`queued`): it stays as it is, and **Send to CodeLead**
-(the tag `for:codelead`) still hands a card to CodeLead.
+have an old column `queued`: it stays as it is.
 
 On such a board, `take` answers that there is no Ready column, and how to add it.
 
@@ -296,7 +294,7 @@ claude holds it until 2026-11-20T09:30:00Z (30 minutes): renew it while you work
 Done when: Five failed sign-ins in a minute lock the form for ten minutes; npm test passes.
 May touch: src/auth/, test/auth.test.ts
 Limit: 30 minutes
-docs/codelead/board/items/0003-rate-limit-the-sign-in-form.md
+docs/pinboard/items/0003-rate-limit-the-sign-in-form.md
 ```
 
 The card is now in In progress, and its file says who holds it, and until when:
@@ -400,7 +398,7 @@ card with its record, so nothing runs unseen. The board still starts no agent.
 $ pinboard schedules add check-deps --as robin --weekly mon --at 09:00 --title "Check the dependencies" --body 'Run `npm outdated`; update what is safe.' --field definitionOfDone="npm outdated lists nothing that is safe to update; npm test passes." --field mayTouch='["package.json", "package-lock.json"]' --field limitMinutes=30
 Made the schedule check-deps: every Monday at 09:00 (Europe/Berlin).
 Its first card is due Mon 2026-11-23 09:00 Europe/Berlin (2026-11-23 08:00 UTC), in Ready.
-docs/codelead/board/schedules/check-deps.json
+docs/pinboard/schedules/check-deps.json
 ```
 
 The list says what each schedule does and when it is due next:
@@ -420,7 +418,7 @@ does the same, once:
 ```
 $ pinboard schedules run
 The schedule check-deps put #1 in Ready: Check the dependencies (due Mon 2026-11-23 09:00 Europe/Berlin, 2026-11-23 08:00 UTC).
-docs/codelead/board/items/0001-check-the-dependencies.md
+docs/pinboard/items/0001-check-the-dependencies.md
 ```
 
 The card is in Ready, written by you, tagged `scheduled:check-deps`. Its file says which schedule
@@ -442,7 +440,7 @@ claude holds it until 2026-11-23T08:35:00Z (30 minutes): renew it while you work
 Done when: npm outdated lists nothing that is safe to update; npm test passes.
 May touch: package.json, package-lock.json
 Limit: 30 minutes
-docs/codelead/board/items/0001-check-the-dependencies.md
+docs/pinboard/items/0001-check-the-dependencies.md
 ```
 
 **Never several cards for one schedule.**
@@ -481,7 +479,7 @@ save. A card a schedule made says `by the schedule check-deps` on its tile and i
 
 **A board made before schedules** works as it is: it needs no new file, and `pinboard schedules`
 says there is none. On a board without Ready, `schedules add` and `schedules run` say that
-`codelead board add-ready` gives it the column.
+`pinboard add-ready` gives it the column.
 
 ### What happens behind the scenes
 
@@ -534,15 +532,11 @@ step 2 and `AGENTS.md` tell it to; you see the result on the page.
   Refused: the comment holds a path of this machine outside the workspace (under the home
   folder); nothing was written. Cite the file by its path in a repository of the workspace
   instead, or give --rewrite-paths to write it as <home>/….
-
-  $ pinboard set 1 --tag for:codelead --as claude
-  Refused: claude is an agent and may not tag a card for:codelead: the person queues a card for
-  CodeLead; ask in the thread. Nothing was written.
   ```
 
   `~/notes/log.txt` gets the same answer as the full path. Each of these refusals exits 1 (the
   table of exit codes is under "The commands"). Names the board must never hold go in
-  `docs/codelead/board/private-names.txt`, one a line, on each machine (git ignores it).
+  `docs/pinboard/private-names.txt`, one a line, on each machine (git ignores it).
 
 ### Projects, themes and bulk operations
 
@@ -613,7 +607,7 @@ A card can carry files. Each one is either a **link** or a **copy**.
   - a file under your home folder, outside the workspace, as `<home>/<path>`: `<home>/Documents/brief.pdf`.
     It opens on any computer whose home folder has that file; elsewhere the card says "not here".
 - **A copy** is a file the board copies into its own folder, `attachments/<card id>/` in the board
-  folder (`docs/codelead/board/attachments/0012/brief.pdf`). Git carries it with the board, so
+  folder (`docs/pinboard/attachments/0012/brief.pdf`). Git carries it with the board, so
   everyone who has the project gets it.
 
 **On the page**, open a card. Its Attachments show one tile per file: what kind it is (a document,
@@ -653,7 +647,7 @@ be linked, since no other computer has it: copy it into the board, or move it fi
 ```sh
 pinboard set 12 --as claude --attach ~/Documents/brief.pdf     # a link: <home>/Documents/brief.pdf
 pinboard set 12 --as claude --attach /tmp/report.pdf --copy    # a copy in the board
-pinboard set 12 --as claude --detach docs/codelead/board/attachments/0012/report.pdf
+pinboard set 12 --as claude --detach docs/pinboard/attachments/0012/report.pdf
 pinboard show 12                                               # each attachment with its file here
 ```
 
@@ -661,7 +655,7 @@ pinboard show 12                                               # each attachment
 attachments:
   <home>/Documents/brief.pdf  /home/robin/Documents/brief.pdf
   api:design/flow.png  not here
-  docs/codelead/board/attachments/0012/report.pdf  (copy in the board) /home/robin/my-app/docs/codelead/board/attachments/0012/report.pdf
+  docs/pinboard/attachments/0012/report.pdf  (copy in the board) /home/robin/my-app/docs/pinboard/attachments/0012/report.pdf
 ```
 
 ### Every day after
@@ -700,7 +694,7 @@ pinboard check --as robin          # what changed since your cursor; --ack moves
 
 ```
 Created #1 (task) in Inbox: Add a sign-in page
-docs/codelead/board/items/0001-add-a-sign-in-page.md
+docs/pinboard/items/0001-add-a-sign-in-page.md
 ```
 
 **Several cards at once**, from one markdown file (a conversation turned into cards, a plan's
@@ -767,7 +761,8 @@ name the plan (`--plan docs/plan.md`); without `--dry-run` it creates them, once
 
 ## The files
 
-A board is a folder, `docs/codelead/board` in the repository by default:
+A board is a folder in the repository: `docs/pinboard` for a new board (where it is looked for
+comes after this table):
 
 | File | What it is |
 | --- | --- |
@@ -782,6 +777,42 @@ A board is a folder, `docs/codelead/board` in the repository by default:
 | `.gitignore` | Keeps `cursors/`, the lock, `private-names.txt`, `.local/` and temporary files out of git. |
 | `.local/preferences.json` | Optional. This machine's view choices: the theme and the board's background, by default and per project, and the project shown last (`pinboard.preferences/1`). Written by the page; git ignores it. |
 | `private-names.txt` | Optional. Names the board must never hold, one a line. Git ignores it. |
+
+### Where the board is
+
+`init` makes a new board in `docs/pinboard`. Every other command finds the board by itself, from
+any folder of the repository:
+
+1. It looks in `docs/pinboard`.
+2. Then in `docs/codelead/board`, where boards were made before. Such a board keeps working where
+   it is. Nothing in it is moved or rewritten, and every path a command prints (a card's file, an
+   attachment) is the real one, in that folder.
+
+`--board <folder>` names the board's folder instead, on any command.
+
+**Two boards in one repository.** When both folders hold a board and no `--board` is given, the
+commands do not pick one by themselves:
+
+- `list`, `show` (without `--as`), `validate` and `schedules` read the board in `docs/pinboard`,
+  and say so first, on the error stream:
+
+  ```
+  This project has two boards, in docs/pinboard and docs/codelead/board. This command read the one in docs/pinboard. To choose, give `--board docs/pinboard` or `--board docs/codelead/board`. To stop this question, keep one board: move the folder of the other out of the project.
+  ```
+
+- Every other command may write, so it writes nothing and exits 2 (`two-boards`):
+
+  ```
+  Refused: this project has two boards, in docs/pinboard and docs/codelead/board, and `pinboard` does not pick one to write to by itself. Nothing was written. To choose, give `--board docs/pinboard` or `--board docs/codelead/board`. To stop this question, keep one board: move the folder of the other out of the project.
+  ```
+
+- `init` refuses: a board is there already.
+
+The `--board` folders in these words are relative to the folder you run the command in.
+
+**A host's own folder.** A host may name its own folder for a board (`folder` in "How a host embeds
+it"). It then looks there first, then in `docs/pinboard` and `docs/codelead/board`, and makes a new
+board there.
 
 ### `board.json`
 
@@ -959,11 +990,11 @@ outside the home folder and the workspace is refused as a link (copy it into the
 ## The commands
 
 Run `pinboard` in any repository that has a board folder, or give `--board <dir>`. A host
-gives the same commands under its own name (`codelead board …`).
+gives the same commands under its own name (`acme board …`).
 
 | Command | What it does |
 | --- | --- |
-| `init` | Creates the board folder: `board.json`, `AGENTS.md`, `events.jsonl`, `.gitignore`, `items/`, `cursors/`. |
+| `init` | Creates the board folder, `docs/pinboard` (a host's own folder under a host): `board.json`, `AGENTS.md`, `events.jsonl`, `.gitignore`, `items/`, `cursors/`. Refused where the repository has a board already, in either folder. |
 | `check --as <you>` | What changed since your cursor: what is addressed to you first, then the decisions, then the rest. `--ack` moves the cursor to the end; `--since <time>` looks from a time. |
 | `list` | The cards by column. `--column`, `--tag`, `--type`, `--repo`, `--archived`. |
 | `show <id>` | One card: fields, relations both ways, attachments (each with its file on this machine, "not here", or "copy in the board"), description, thread. |
@@ -1005,11 +1036,12 @@ Every refusal, by the code `--json` gives it:
 | `refused` | Exit | When |
 | --- | --- | --- |
 | `usage` | 2 | A missing option or argument (`new` without `--as`); two that do not go together (`--body` and `--body-file`); a value of the wrong form (not a card id, a relation that is not `<kind>:<id>`, a field that is not `<name>=<value>` or not one of the card's type, not a time, not a port); a file that cannot be read; `init` arguments that make no valid board; `serve` with no page built and no tools to build it; a schedule's rule that is none of the three, or a time zone this machine does not know. The parser's own refusals (an unknown option, a missing `<id>`) exit 2 too, in its words. |
-| `no-board` | 2 | No `board.json` where the command looks. |
+| `no-board` | 2 | No `board.json` where the command looks: in `docs/pinboard` or `docs/codelead/board` of the repository, or in the folder `--board` names. |
+| `two-boards` | 2 | Both `docs/pinboard` and `docs/codelead/board` hold a board, no `--board` was given, and the command would write. |
 | `not-found` | 2 | No card with the id given, a relation's included; no schedule of the name given. |
 | `board-exists` | 1 | `init` where a board already is. |
 | `participant` | 1 | `--as` names no participant of the board. |
-| `not-allowed` | 1 | The participant may not do it: an agent archives, creates on a board whose `agents.mayCreate` is false, sets a card's colour, or tags a card `for:codelead` (CodeLead itself may); an agent imports; an agent changes the Ready fields of a card in Ready or of a held card, or adds or removes a `for:` tag on either; an agent makes, changes, pauses, resumes or removes a schedule. |
+| `not-allowed` | 1 | The participant may not do it: an agent archives, creates on a board whose `agents.mayCreate` is false, sets a card's colour, or adds the tag `for:codelead` (only the person, or the agent `codelead`, adds it); an agent imports; an agent changes the Ready fields of a card in Ready or of a held card, or adds or removes a `for:` tag on either; an agent makes, changes, pauses, resumes or removes a schedule. |
 | `column` | 1 | No such column; an agent moves or creates a card in a column it may not (a person's column, or one not in `agents.mayMoveTo`); an agent moves a card out of Ready (the board gives it its card: `take`); a schedule made on a board without Ready. |
 | `claim` | 1 | A take by a person; a lease longer than `dispatch.maxLeaseMinutes`; a renewal or a release by anyone but the agent that holds the card, or of a card no one holds; another agent's move of a held card, or its holder's move anywhere but For review. |
 | `schedule` | 1 | `schedules add` under a name the board has a schedule of already, or a name that is no short word of lower-case letters, digits and `-`. |
@@ -1029,18 +1061,16 @@ Every refusal, by the code `--json` gives it:
 | `imported` | 1 | `import` of a document it imported already. |
 | `busy` | 1 | Another writer holds the board's lock: retry. |
 
-A command given several ids answers for each card; it exits 2 when every refusal is of the
-first three codes, and 1 when any is a rule's.
+A command given several ids answers for each card; it exits 2 when every refusal is of a code
+that exits 2, and 1 when any is a rule's.
 
 `AGENTS.md` names the commands of the program that wrote it: `pinboard …` from the bin, the
-host's words from a host (`codelead board …`, the `command` of `createBoardCommand`). It also
-says, once, that the same commands may be there under the other name. A board made earlier keeps
-its file until `add-ready` writes it again.
+host's words from a host (`acme board …`, the `command` of `createBoardCommand`). A guide a host
+wrote also says, once, that the same commands may be there as `pinboard …`. A board made earlier
+keeps its file until `add-ready` writes it again.
 
-The words of a refusal and of the page still name the command as CodeLead gives it
-(`codelead board init`, `codelead board validate`): the package was extracted from CodeLead
-without changing a word, so a host's board reads as before. Under the bin, read them as
-`pinboard init`, `pinboard validate`.
+The words of a refusal and of the page name the commands the same way: `pinboard init`,
+`pinboard validate` under the bin; the host's words under a host.
 
 ## How a host embeds it
 
@@ -1063,6 +1093,10 @@ program.addCommand(
   createBoardCommand({
     // Optional: the command's name ("board" when not given).
     name: "board",
+    // Optional: the words a person types for it, which init and every refusal quote ("pinboard" when not given).
+    command: "acme board",
+    // Optional: the host's own folder for a board, relative to the repository's root ("docs/pinboard" when not given).
+    folder: "docs/acme/board",
     // Optional: where the commands' words go; the console when not given.
     log: { say: (line) => console.log(line), warn: (line) => console.warn(line) },
     // Optional: the host's own sanitizer for the guard; the board's own when not given.
@@ -1079,15 +1113,25 @@ The host's injection points:
   `boardContext({ … })` (every write of the core), `createBoardServer({ … })` and each
   `runBoard…` function's dependencies. Without it, the board's own (`BoardSanitizer`,
   `src/core/sanitize.ts`) is used.
-- **`log`**: `say(line)` for a command's words, `warn(line)` for what goes wrong outside them.
+- **`log`**: `say(line)` for a command's words, `warn(line)` for what goes wrong outside them
+  (the line on two boards, too).
 - **`name`**: the command's name.
+- **`command`**: the words a person types for the commands. `init` quotes them in what to tell the
+  agent, `AGENTS.md` names them, and every refusal and the page say them (`acme board add-ready`).
+  The same option is taken by `boardContext({ … })`, `createBoardServer({ … })` and each
+  `runBoard…` function's dependencies. Without it, `pinboard` (or the command's `name`, when that
+  is not `board`).
+- **`folder`**: the host's own folder for a board, as in "Where the board is". A board is looked for
+  there first, then in `docs/pinboard` and `docs/codelead/board`; `init` makes a new one there.
+  Without it, `docs/pinboard`. `boardLocation(start, { folder })` finds a board the same way, and
+  says in `others` when a second folder holds one too (`twoBoardsWords` gives the words).
 
 A host that writes cards itself uses the core directly:
 
 ```ts
 import { boardContext, createCard } from "@codelead/pinboard";
 
-const ctx = boardContext({ dir: "docs/codelead/board", sanitizer: mySanitizer });
+const ctx = boardContext({ dir: "docs/pinboard", command: "acme board", sanitizer: mySanitizer });
 createCard(ctx, "claude", { type: "task", title: "Write the tests" });
 ```
 

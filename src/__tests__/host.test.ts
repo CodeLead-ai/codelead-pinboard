@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createBoardCommand, type BoardLog } from "../cli/index.js";
-import { agentsGuide, BoardSanitizer, boardContext, initBoard, readBoardConfig, type BoardConfig, type SanitizerFactory } from "../core/index.js";
+import { agentsGuide, BoardSanitizer, boardContext, initBoard, isPackageGuide, readBoardConfig, type BoardConfig, type SanitizerFactory } from "../core/index.js";
 import { buildCode, type Built } from "./built.js";
 
 const COMMANDS = ["init", "check", "list", "show", "new", "reply", "move", "set", "take", "renew", "release", "archive", "unarchive", "validate", "add-ready", "import", "tidy", "schedules", "serve"];
@@ -23,7 +23,7 @@ async function board(): Promise<string> {
   const root = await mkdtemp(path.join(os.tmpdir(), "pinboard-host-"));
   roots.push(root);
   fs.mkdirSync(path.join(root, ".git"));
-  const dir = path.join(root, "docs", "codelead", "board");
+  const dir = path.join(root, "docs", "pinboard");
   initBoard(boardContext({ dir, root, home: "/home/tester" }), { name: "test", participants: [{ id: "robin", kind: "person", name: "Robin" }, { id: "claude", kind: "agent", name: "Claude Code" }] });
   return dir;
 }
@@ -86,7 +86,7 @@ async function emptyRepository(): Promise<{ root: string; dir: string }> {
   const root = await mkdtemp(path.join(os.tmpdir(), "pinboard-host-init-"));
   roots.push(root);
   fs.mkdirSync(path.join(root, ".git"));
-  return { root, dir: path.join(root, "docs", "codelead", "board") };
+  return { root, dir: path.join(root, "docs", "pinboard") };
 }
 
 /** The board's AGENTS.md, and the board.json it was written from. */
@@ -97,7 +97,7 @@ function guideOf(dir: string): { guide: string; config: BoardConfig } {
 describe("the board's AGENTS.md names the commands of the program that made the board", () => {
   const init = ["init", "--name", "test", "--person", "robin:Robin", "--agent", "claude:Claude Code"];
 
-  it("is `pinboard …` for the bin's tree, and says once that the commands may be `codelead board …`", async () => {
+  it("is `pinboard …` for the bin's tree, and names no other program on a board CodeLead does not take part in", async () => {
     const { dir } = await emptyRepository();
     const log = recorder();
     await createBoardCommand({ name: "pinboard", log }).parseAsync([...init, "--board", dir], { from: "user" });
@@ -106,10 +106,23 @@ describe("the board's AGENTS.md names the commands of the program that made the 
     expect(guide).toBe(agentsGuide(config));
     expect(guide).toContain("(`/loop 30m pinboard check --as <you>`)");
     expect(guide).toContain("`pinboard take --as <you>`");
-    expect(guide.match(/codelead board/g)).toEqual(["codelead board"]);
-    expect(guide).toContain("The same commands may be installed under another program's name, as `codelead board …`: when one\nname is not found, try the other.");
+    expect(guide).not.toMatch(/codelead/i);
+    expect(guide).not.toContain("another program's name");
     // What init says to tell the agent names the same command.
     expect(log.said.join("\n")).toContain("run `pinboard check --as claude` at the start of the session");
+    // On a board CodeLead takes part in, the guide says once that the commands may be `codelead board …`, and has CodeLead's section.
+    const joined = { ...config, participants: [...config.participants, { id: "codelead", kind: "agent" as const, name: "CodeLead" }] };
+    const withCodeLead = agentsGuide(joined);
+    expect(withCodeLead).toContain("The same commands may be installed under another program's name, as `codelead board …`: when one\nname is not found, try the other.");
+    expect(withCodeLead).toContain("## CodeLead on the board");
+    // The text a board got before (the sentence on every board) is still the package's own, so a program may write it again.
+    const before = guide.replace(
+      "(`pinboard --help`).\n",
+      "(`pinboard --help`).\nThe same commands may be installed under another program's name, as `codelead board …`: when one\nname is not found, try the other.\n"
+    );
+    expect(before).not.toBe(guide);
+    expect(isPackageGuide(before, config)).toBe(true);
+    expect(isPackageGuide(`${before}\nOne more line of the person's.\n`, config)).toBe(false);
   });
 
   it("is the host's `codelead board …` when the host asks for it: the text as before, and the sentence on the other name", async () => {
@@ -123,10 +136,10 @@ describe("the board's AGENTS.md names the commands of the program that made the 
     expect(guide).not.toContain("pinboard check");
     expect(guide).toContain("as `pinboard …`: when one name\nis not found, try the other.");
     expect(log.said.join("\n")).toContain("run `codelead board check --as claude` at the start of the session");
-    // A host that gives no words of its own is CodeLead's, as before.
+    // A host that gives no words of its own gets the package's own, `pinboard`.
     const other = await emptyRepository();
     await createBoardCommand({ log: recorder() }).parseAsync([...init, "--board", other.dir], { from: "user" });
-    expect(guideOf(other.dir).guide).toBe(guide);
+    expect(guideOf(other.dir).guide).toBe(agentsGuide(config));
   });
 
   it("is `pinboard …` from initBoard with no command, and the command given otherwise", async () => {
@@ -159,12 +172,12 @@ describe("pinboard init, the package's own bin, end to end", () => {
     const ran = spawnSync(process.execPath, [built.cli, ...["init", "--name", "app-workspace", "--person", "robin:Robin"]], { cwd: path.join(root, "src"), encoding: "utf8" });
     expect(ran.stderr).toBe("");
     expect(ran.status).toBe(0);
-    expect(ran.stdout).toContain("Board created in ../docs/codelead/board: board.json, AGENTS.md, events.jsonl, .gitignore, items/, cursors/.");
+    expect(ran.stdout).toContain("Board created in ../docs/pinboard: board.json, AGENTS.md, events.jsonl, .gitignore, items/, cursors/.");
     expect(ran.stdout).toContain("run `pinboard check --as claude` at the start of the session and whenever asked");
     expect(ran.stdout).not.toContain("codelead board");
-    const { guide, config } = guideOf(path.join(root, "docs", "codelead", "board"));
+    const { guide, config } = guideOf(path.join(root, "docs", "pinboard"));
     expect(guide).toBe(agentsGuide(config));
     expect(guide).toContain("read and write them with the tools you have. `pinboard …` makes the same writes with the\nchecks below, when Pinboard is installed (`pinboard --help`).\n");
-    expect(guide.match(/codelead board/g)).toEqual(["codelead board"]);
+    expect(guide).not.toMatch(/codelead/i);
   });
 });

@@ -177,7 +177,7 @@ function heldWords(card: Pick<CardData, "id">, claim: Claim): string {
  * holds it hands it to For review (the claim ends there), or moves it inside In progress; no other
  * agent moves it. Refused in words that say what the participant may do instead.
  */
-export function requireMayMoveClaimed(participant: Participant, card: Pick<CardData, "id">, claim: Claim, from: string, to: BoardColumn, review: BoardColumn | undefined): void {
+export function requireMayMoveClaimed(participant: Participant, card: Pick<CardData, "id">, claim: Claim, from: string, to: BoardColumn, review: BoardColumn | undefined, command = "pinboard"): void {
   if (participant.kind === "person") return;
   const id = String(card.id);
   if (participant.id !== claim.by) {
@@ -186,7 +186,7 @@ export function requireMayMoveClaimed(participant: Participant, card: Pick<CardD
   if (to.id === from || (review !== undefined && to.id === review.id)) return;
   throw new BoardRefusal(
     "claim",
-    `Refused: ${heldWords(card, claim)}: hand it to ${review?.name ?? "the review column"} when the work is done, or give it back to Ready with \`codelead board release ${id} --as ${claim.by} --reason "…"\`; not into ${to.name}. Nothing was written.`
+    `Refused: ${heldWords(card, claim)}: hand it to ${review?.name ?? "the review column"} when the work is done, or give it back to Ready with \`${command} release ${id} --as ${claim.by} --reason "…"\`; not into ${to.name}. Nothing was written.`
   );
 }
 

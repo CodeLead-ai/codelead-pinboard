@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import {
+  commandOf,
   attachmentForm,
   attachmentKind,
   attachmentWhere,
@@ -117,7 +118,7 @@ export interface BoardServerOptions {
   /** Default 25 s. */
   keepAliveMs?: number;
   log?: (line: string) => void;
-  /** The words a person types for the board's commands (`pinboard`, a host's `codelead board`), for what the page says to run; `pinboard` when not given. */
+  /** The words a person types for the board's commands (`pinboard`, a host's `acme board`), for what the page and a refusal say to run; `pinboard` when not given. */
   command?: string;
   /** This machine's time zone, which a schedule made on the page writes down; the system's when not given. */
   zone?: string;
@@ -341,7 +342,7 @@ const MAX_CHECKED = 200;
  * refuses). Writes nothing.
  */
 function checkAttachments(ctx: BoardContext, places: AttachmentPlaces, paths: string[]): AttachmentCheck[] {
-  const { config } = readBoardConfig(ctx.dir);
+  const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
   const scope = { dir: ctx.dir, root: ctx.root, home: ctx.home, workspace: workspaceOf(ctx.root, config), ...(ctx.sanitizer ? { sanitizer: ctx.sanitizer } : {}) };
   const names = readPrivateNames(ctx.dir);
   return paths.slice(0, MAX_CHECKED).map((given): AttachmentCheck => {
@@ -579,13 +580,14 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
     ...(options.home ? { home: options.home } : {}),
     ...(options.now ? { now: options.now } : {}),
     ...(options.sanitizer ? { sanitizer: options.sanitizer } : {}),
-    ...(options.zone ? { zone: options.zone } : {})
+    ...(options.zone ? { zone: options.zone } : {}),
+    ...(options.command ? { command: options.command } : {})
   });
   const log = options.log ?? ((line: string) => console.error(line));
   // A board that cannot be served is refused now, in the core's words: no board.json, or no person.
-  personOf(readBoardConfig(ctx.dir).config);
+  personOf(readBoardConfig(ctx.dir, commandOf(ctx)).config);
   // Where the files the cards cite are: the repository and the board's workspace, read with each request (board.json may change while it is served).
-  const editor = (): EditorInfo => editorInfo(ctx.root, workspaceOf(ctx.root, readBoardConfig(ctx.dir).config));
+  const editor = (): EditorInfo => editorInfo(ctx.root, workspaceOf(ctx.root, readBoardConfig(ctx.dir, commandOf(ctx)).config));
   // The projects a host knows on this machine (a desktop app's workspace): asked with each request, as they may change while it runs.
   const projects = (): ReadonlyArray<{ name: string; folder: string }> => {
     try {
@@ -607,7 +609,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
   let server: http.Server | undefined;
   let port: number | undefined;
 
-  const person = (): string => personOf(readBoardConfig(ctx.dir).config).id;
+  const person = (): string => personOf(readBoardConfig(ctx.dir, commandOf(ctx)).config).id;
 
   // The schedules (core/schedules.ts): while the process listens, it makes the cards of those that are due, once at its
   // start and then on its timer, and says in its log what it made. It makes them through the core, as the command does.
@@ -637,7 +639,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
     }
   };
   const scheduleWritten = (result: { name?: string; schedule?: { name: string; zone: string }; file: string; next?: string; events: Parameters<typeof eventItem>[0][] }, status = 200, dryRun = false): Reply => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     if (!dryRun) {
       stream.scan();
       stream.tell("schedules", {});
@@ -661,7 +663,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
 
   /** A write's answer: the card as it is now, its tile, the events it appended. The stream tells the other pages. */
   const written = (result: WriteResult, status = 200): Reply => {
-    const { config } = readBoardConfig(ctx.dir);
+    const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     stream.scan();
     const payload: WritePayload = {
       card: detail(result.card.id),
@@ -773,7 +775,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
         const input = batchOf(body, person());
         const results = bulkWrite(ctx, input);
         stream.scan();
-        const { config } = readBoardConfig(ctx.dir);
+        const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
         const summaries = summariesOf(ctx, results.filter((result) => result.outcome !== "refused").map((result) => result.id));
         const lines: BatchCardResult[] = results.map((result) => {
           const summary = summaries.get(String(result.id));
@@ -910,7 +912,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
       pattern: /^\/api\/events$/,
       run: (_match, url) => {
         const since = url.searchParams.get("since") ?? "0";
-        const { config } = readBoardConfig(ctx.dir);
+        const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
         const { events, count } = readEvents(ctx.dir);
         let after: typeof events;
         if (/^\d+$/.test(since)) after = events.filter(({ position }) => position > Number(since));
@@ -927,7 +929,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
         // "Clear all": the person's cursor moves to the end of the log.
         checkBoard(ctx, { as: person(), ack: true, synthesize: !stream.watching });
         stream.scan();
-        const { config } = readBoardConfig(ctx.dir);
+        const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
         return { status: 200, body: notificationsPayload(checkBoard(ctx, { as: person(), synthesize: !stream.watching }), config) };
       }
     },
@@ -938,7 +940,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
         // While the folder is watched, a change made without an event is the watcher's to announce,
         // after the files have been quiet: a check here would catch an agent between writing a card
         // and writing its event line, and announce its change as unknown's.
-        const { config } = readBoardConfig(ctx.dir);
+        const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
         return { status: 200, body: notificationsPayload(checkBoard(ctx, { as: person(), synthesize: !stream.watching }), config) };
       }
     }

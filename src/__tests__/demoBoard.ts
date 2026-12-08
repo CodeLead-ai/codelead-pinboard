@@ -10,7 +10,7 @@ import { addComment, boardContext, createCards, initBoard, moveCard, updateCard,
  */
 export function makeDemoBoard(root: string, now: () => Date = () => new Date()): { ctx: BoardContext; dir: string } {
   fs.mkdirSync(path.join(root, ".git"), { recursive: true });
-  const dir = path.join(root, "docs", "codelead", "board");
+  const dir = path.join(root, "docs", "pinboard");
   const ctx = boardContext({ dir, root, home: "/home/tester", now });
   initBoard(ctx, {
     name: "demo-workspace",
@@ -45,7 +45,7 @@ export function makeDemoBoard(root: string, now: () => Date = () => new Date()):
       description: "Two ways to keep a session. The cookie needs nothing new; Redis survives a restart and serves several instances."
     },
     { type: "decision", title: "Name the public package", column: "pinned", fields: { ask: "Two names are free: pinboard-kit and pinboard-core. I lean to pinboard-kit.", decided: { option: "pinboard-kit", by: "robin", on: "2026-11-18" } } },
-    { type: "task", title: "Cache the board's reads", column: "backlog", tags: ["repo:api", "for:codelead"], fields: { definitionOfDone: "A read of an unchanged board touches no card file." } },
+    { type: "task", title: "Cache the board's reads", column: "backlog", tags: ["repo:api", "area:perf"], fields: { definitionOfDone: "A read of an unchanged board touches no card file." } },
     { type: "task", title: "Keyboard shortcuts for the filter bar", column: "backlog", tags: ["repo:web", "area:ui"] },
     { type: "review", title: "Review the error messages", column: "for-review", tags: ["repo:web"], color: "orange" },
     { type: "task", title: "Upgrade the test runner", column: "in-progress", tags: ["repo:api"] },

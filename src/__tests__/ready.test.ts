@@ -243,7 +243,7 @@ describe("Ready is the person's: only the person moves a card into it or out of 
       const refused = refusal(() => moveCard(b.ctx, 1, { as: "claude", to }));
       expect(refused.code).toBe("column");
       expect(refused.message).toMatch(
-        /^Refused: claude is an agent and does not move a card out of Ready \(#1 into (Backlog|Inbox|For review|Ideas|In progress)\): an agent asks the board for its card with `codelead board take --as claude`, which gives it the next card it may work, held for it in In progress\. Nothing was written\.$/
+        /^Refused: claude is an agent and does not move a card out of Ready \(#1 into (Backlog|Inbox|For review|Ideas|In progress)\): an agent asks the board for its card with `pinboard take --as claude`, which gives it the next card it may work, held for it in In progress\. Nothing was written\.$/
       );
     }
     // The board gives it the card at the top of Ready (the newest, #2), held for it in In progress.
@@ -377,7 +377,7 @@ describe("a board made before Ready", () => {
     expect(await runBoardList({}, b.deps)).toBe(0);
     expect(b.said().split("\n").filter((line) => !line.startsWith(" "))).toEqual(["Inbox (0)", "Backlog (1)", "Ideas (0)", "Pinned (0)", "In progress (0)", "For review (0)", "Done (0)"]);
     expect(refusal(() => moveCard(b.ctx, 1, { as: "robin", to: "ready" })).message).toBe(
-      'Refused: "ready" is not a column of the board (inbox, backlog, ideas, pinned, in-progress, for-review, done). Nothing was written. `codelead board add-ready` gives the board its Ready column.'
+      'Refused: "ready" is not a column of the board (inbox, backlog, ideas, pinned, in-progress, for-review, done). Nothing was written. `pinboard add-ready` gives the board its Ready column.'
     );
   });
 
@@ -525,7 +525,7 @@ describe("the commands: the same check in the same words; --json carries its par
     expect(JSON.parse(b.said()).refused).toBe("not-allowed");
     expect(await runBoardMove("1", { as: "claude", to: "backlog" }, b.deps)).toBe(1);
     expect(b.said()).toBe(
-      "Refused: claude is an agent and does not move a card out of Ready (#1 into Backlog): an agent asks the board for its card with `codelead board take --as claude`, which gives it the next card it may work, held for it in In progress. Nothing was written."
+      "Refused: claude is an agent and does not move a card out of Ready (#1 into Backlog): an agent asks the board for its card with `pinboard take --as claude`, which gives it the next card it may work, held for it in In progress. Nothing was written."
     );
     expect(await runBoardMove("1", { as: "claude", to: "in-progress" }, b.deps)).toBe(1);
     b.said();

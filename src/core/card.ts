@@ -159,7 +159,7 @@ export function parseCardText(raw: string): { card?: CardData; problems: string[
 
   const tags: string[] = [];
   if (map.tags !== undefined && map.tags !== null) {
-    if (!Array.isArray(map.tags)) problems.push('"tags" must be a list, like [w5, repo:codelead]');
+    if (!Array.isArray(map.tags)) problems.push('"tags" must be a list, like [w5, repo:my-app]');
     else {
       for (const tag of map.tags) {
         const text = asText(tag);

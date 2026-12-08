@@ -6,7 +6,7 @@ import { writeFileAtomic } from "./files.js";
 import { formatJson } from "./json.js";
 import { READY_COLUMN } from "./ready.js";
 import { joinText, splitText, type Eol } from "./text.js";
-import { BOARD_SCHEMA, UNKNOWN_PARTICIPANT, type BoardColumn, type BoardConfig, type Participant } from "./types.js";
+import { BOARD_SCHEMA, PACKAGE_COMMAND, UNKNOWN_PARTICIPANT, type BoardColumn, type BoardConfig, type Participant } from "./types.js";
 
 /**
  * `board.json`: the columns (spec section 6.1), the card types (section 5), the reserved tag
@@ -156,11 +156,11 @@ export function inspectBoardConfig(dir: string): BoardConfigFile | { problems: s
 }
 
 /** Reads board.json; refuses (no board, or a board.json this core does not read) with the reasons. */
-export function readBoardConfig(dir: string): BoardConfigFile {
+export function readBoardConfig(dir: string, command: string = PACKAGE_COMMAND): BoardConfigFile {
   const inspected = inspectBoardConfig(dir);
   if ("config" in inspected) return inspected;
   if (inspected.missing) {
-    throw new BoardRefusal("no-board", `No board at ${dir} (no board.json there). Run \`codelead board init\` in the repository first.`);
+    throw new BoardRefusal("no-board", `No board at ${dir} (no board.json there). Run \`${command} init\` in the repository first.`);
   }
   throw new BoardRefusal("invalid", `Refused: board.json cannot be used: ${inspected.problems.join("; ")}. Nothing was written.`);
 }

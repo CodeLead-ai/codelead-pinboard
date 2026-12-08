@@ -3,8 +3,17 @@ import type { YamlMap, YamlValue } from "./yaml.js";
 /** The value of `schema` in every board.json this core reads and writes. */
 export const BOARD_SCHEMA = "codelead.board/1";
 
-/** Where the board lives in a repository. */
-export const BOARD_FOLDER = "docs/codelead/board";
+/** Where a new board goes in a repository, unless a host names its own folder (`BoardHost.folder`). */
+export const NEW_BOARD_FOLDER = "docs/pinboard";
+
+/** Where boards were made before `docs/pinboard`: such a board is still found there, and nothing in it is moved. */
+export const EARLIER_BOARD_FOLDER = "docs/codelead/board";
+
+/** Every folder a board is looked for in, in a repository, in this order (a host's own folder goes first: `boardFolders`). */
+export const BOARD_FOLDERS: readonly string[] = [NEW_BOARD_FOLDER, EARLIER_BOARD_FOLDER];
+
+/** The words a person types for the board's commands when no host names its own: the package's bin. */
+export const PACKAGE_COMMAND = "pinboard";
 
 export interface BoardColumn {
   id: string;

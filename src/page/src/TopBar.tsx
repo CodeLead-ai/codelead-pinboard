@@ -38,11 +38,12 @@ const SHORTCUTS: Array<[string[], string]> = [
   [["?"], "this list"]
 ];
 
-const LIVE_WORDS: Record<LiveState, [string, string]> = {
-  connecting: ["connecting", "Connecting to the board's process…"],
-  live: ["live", "Live: changes to the board's files show here as they happen."],
-  offline: ["offline", "The board's process does not answer. Is `codelead board serve` still running? The page reconnects on its own."]
-};
+/** The live mark's word and its title; the offline title names the board's command (`pinboard serve`). */
+function liveWords(live: LiveState, command: string): [string, string] {
+  if (live === "connecting") return ["connecting", "Connecting to the board's process…"];
+  if (live === "live") return ["live", "Live: changes to the board's files show here as they happen."];
+  return ["offline", `The board's process does not answer. Is \`${command} serve\` still running? The page reconnects on its own.`];
+}
 
 export function TopBar({ board, live, projectMenu, themeMenu, schedulesMenu, notes, open, onToggle, keys, onKeys, onOpenCard, onClearAll, now }: TopBarProps) {
   const count = notes?.count ?? 0;
@@ -67,7 +68,7 @@ export function TopBar({ board, live, projectMenu, themeMenu, schedulesMenu, not
     return () => document.removeEventListener("pointerdown", away);
   }, [keys, onKeys]);
 
-  const [liveWord, liveTitle] = LIVE_WORDS[live];
+  const [liveWord, liveTitle] = liveWords(live, board?.command ?? "pinboard");
 
   return (
     <header className="topbar">

@@ -32,7 +32,9 @@ describe.skipIf(!browser)("the For CodeLead tag on the page", () => {
     ctx = boardContext({ dir, root, home: "/home/tester" });
     initBoard(ctx, { name: "Demo board", participants: [
       { id: "person", kind: "person", name: "Person" },
-      { id: "codex", kind: "agent", name: "Codex" }
+      { id: "codex", kind: "agent", name: "Codex" },
+      // CodeLead takes part in this board: the page offers its queue only on such a board (newcomer.browser.test.ts: a board without it).
+      { id: "codelead", kind: "agent", name: "CodeLead" }
     ] });
     const columns = ["inbox", "backlog", "ideas", "pinned", "in-progress", "for-review", "done"];
     createCards(ctx, "person", columns.map((column) => ({ type: "task", title: `Work in ${column}`, column, tags: ["for:codelead", "area:cache"] })), { tagCreator: false });

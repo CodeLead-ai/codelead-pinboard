@@ -1245,7 +1245,7 @@ export function App() {
       {board && board.unreadable.length > 0 ? (
         <p className="banner banner-warn page-banner" role="alert">
           {board.unreadable.length === 1 ? "A file" : `${board.unreadable.length} files`} in items/ cannot be read as a card:{" "}
-          {board.unreadable.map((entry) => `${entry.file} (${entry.problems.join("; ")})`).join("; ")}. `codelead board validate` lists every problem.
+          {board.unreadable.map((entry) => `${entry.file} (${entry.problems.join("; ")})`).join("; ")}. `{board.command} validate` lists every problem.
         </p>
       ) : null}
       <div className="workspace" onPointerDown={onWorkspacePointerDown} onClick={onWorkspaceClick}>

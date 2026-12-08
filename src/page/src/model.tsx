@@ -2,6 +2,20 @@ import type { BoardPayload, CardId, CardSummary, ClaimInfo, ColumnInfo, WaitInfo
 
 export const FOR_CODELEAD_TAG = "for:codelead";
 
+/** The participant CodeLead takes part as, on a board it joined. */
+export const CODELEAD_PARTICIPANT_ID = "codelead";
+
+/**
+ * Whether the page offers CodeLead's queue (Send to CodeLead, the For CodeLead filter): only on a board
+ * CodeLead takes part in (the participant `codelead`, an agent), or where a card carries its tag
+ * already. A board without CodeLead never names it.
+ */
+export function offersCodeLead(board: BoardPayload, tags?: readonly string[]): boolean {
+  if (isAgent(board, CODELEAD_PARTICIPANT_ID)) return true;
+  if (tags !== undefined) return tags.includes(FOR_CODELEAD_TAG);
+  return board.cards.some((card) => card.tags.includes(FOR_CODELEAD_TAG));
+}
+
 /**
  * The board as the page reads it: the filter (kept in the URL's query, so a browser tab can stay on
  * "what waits on me in the rebuild"), which cards match it, the order of a column, and the words.

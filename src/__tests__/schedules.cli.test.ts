@@ -46,7 +46,7 @@ async function terminal(options: { ready?: boolean } = {}): Promise<Terminal> {
   const deps: BoardCliDependencies = { cwd: () => root, output: (line) => lines.push(line), now: () => new Date(time), home: "/home/tester", command: "pinboard", zone: "Europe/Berlin" };
   expect(await runBoardInit({ name: "test", person: ["robin:Robin"], agent: ["claude:Claude Code"] }, deps)).toBe(0);
   lines.splice(0);
-  const dir = path.join(root, "docs", "codelead", "board");
+  const dir = path.join(root, "docs", "pinboard");
   if (options.ready === false) {
     const config = readBoardConfig(dir).config;
     fs.writeFileSync(path.join(dir, "board.json"), `${JSON.stringify({ ...config, columns: config.columns.filter((column) => column.id !== "ready") }, null, 2)}\n`);
@@ -116,7 +116,7 @@ describe("schedules add", () => {
     const term = await terminal();
     expect(await runBoardScheduleAdd("check-deps", { as: "robin", weekly: "mon", at: "09:00", ...CARD }, term.deps)).toBe(0);
     expect(term.said()).toBe(
-      ["Made the schedule check-deps: every Monday at 09:00 (Europe/Berlin).", "Its first card is due Mon 2026-11-23 09:00 Europe/Berlin (2026-11-23 08:00 UTC), in Ready.", "docs/codelead/board/schedules/check-deps.json"].join("\n")
+      ["Made the schedule check-deps: every Monday at 09:00 (Europe/Berlin).", "Its first card is due Mon 2026-11-23 09:00 Europe/Berlin (2026-11-23 08:00 UTC), in Ready.", "docs/pinboard/schedules/check-deps.json"].join("\n")
     );
     // Every N, from now: the first card comes at once (the next whole minute), then every N.
     term.set("2026-11-20T09:00:30Z");
@@ -173,11 +173,11 @@ describe("schedules add", () => {
     term.said();
     expect(await runBoardScheduleAdd("check-deps", { as: "robin", daily: true, at: "09:00", ...CARD }, term.deps)).toBe(1);
     expect(term.said()).toBe(
-      "Refused: the board has a schedule check-deps already (schedules/check-deps.json): change it with `codelead board schedules change check-deps`, or give the new one another name. Nothing was written."
+      "Refused: the board has a schedule check-deps already (schedules/check-deps.json): change it with `pinboard schedules change check-deps`, or give the new one another name. Nothing was written."
     );
     const old = await terminal({ ready: false });
     expect(await runBoardScheduleAdd("check-deps", { as: "robin", weekly: "mon", at: "09:00", ...CARD }, old.deps)).toBe(1);
-    expect(old.said()).toBe("Refused: this board has no Ready column, and a schedule puts its card there. `codelead board add-ready` gives the board its Ready column. Nothing was written.");
+    expect(old.said()).toBe("Refused: this board has no Ready column, and a schedule puts its card there. `pinboard add-ready` gives the board its Ready column. Nothing was written.");
   });
 });
 
@@ -190,7 +190,7 @@ describe("schedules run, pause, resume, change, remove", () => {
     expect(term.said()).toBe("Nothing is due. The next is check-deps, Mon 2026-11-23 09:00 Europe/Berlin (2026-11-23 08:00 UTC).");
     term.set("2026-11-23T08:00:10Z");
     expect(await runBoardSchedulesRun({}, term.deps)).toBe(0);
-    expect(term.said()).toBe("The schedule check-deps put #1 in Ready: Check the dependencies (due Mon 2026-11-23 09:00 Europe/Berlin, 2026-11-23 08:00 UTC).\ndocs/codelead/board/items/0001-check-the-dependencies.md");
+    expect(term.said()).toBe("The schedule check-deps put #1 in Ready: Check the dependencies (due Mon 2026-11-23 09:00 Europe/Berlin, 2026-11-23 08:00 UTC).\ndocs/pinboard/items/0001-check-the-dependencies.md");
     term.set("2026-11-30T08:00:10Z");
     expect(await runBoardSchedulesRun({ json: true }, term.deps)).toBe(0);
     expect(JSON.parse(term.said())).toMatchObject({ entries: [{ schedule: "check-deps", outcome: "skipped", open: { id: 1, column: "ready" } }] });

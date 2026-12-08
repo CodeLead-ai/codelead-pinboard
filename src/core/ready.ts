@@ -191,13 +191,13 @@ export function forAgents(tags: readonly string[]): string[] {
  * or says why there is none. The words name that command. A person's move out of Ready is always
  * allowed.
  */
-export function requireMayLeaveReady(config: Pick<BoardConfig, "columns">, participant: Participant, card: Pick<CardData, "id" | "tags">, ready: Pick<BoardColumn, "name">, to: BoardColumn): void {
+export function requireMayLeaveReady(config: Pick<BoardConfig, "columns">, participant: Participant, card: Pick<CardData, "id" | "tags">, ready: Pick<BoardColumn, "name">, to: BoardColumn, command = "pinboard"): void {
   if (participant.kind !== "agent") return;
   const into = config.columns.find((column) => column.id === READY_TAKEN_INTO);
   throw new BoardRefusal(
     "column",
     into
-      ? `Refused: ${participant.id} is an agent and does not move a card out of ${ready.name} (#${String(card.id)} into ${to.name}): an agent asks the board for its card with \`codelead board take --as ${participant.id}\`, which gives it the next card it may work, held for it in ${into.name}. Nothing was written.`
+      ? `Refused: ${participant.id} is an agent and does not move a card out of ${ready.name} (#${String(card.id)} into ${to.name}): an agent asks the board for its card with \`${command} take --as ${participant.id}\`, which gives it the next card it may work, held for it in ${into.name}. Nothing was written.`
       : `Refused: ${participant.id} is an agent and may not move a card out of ${ready.name}: the board has no column an agent takes it into. Nothing was written.`
   );
 }

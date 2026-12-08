@@ -57,7 +57,7 @@ async function call<T>(method: string, url: string, body?: unknown, raw?: Blob):
       ...(raw !== undefined ? { body: raw } : body !== undefined ? { body: JSON.stringify(body) } : {})
     });
   } catch {
-    throw new Refused(0, "offline", "The board's process does not answer. Is `codelead board serve` still running?");
+    throw new Refused(0, "offline", "The board's process does not answer: it may have stopped. Start it again, then try once more.");
   }
   const text = await response.text();
   let data: unknown;

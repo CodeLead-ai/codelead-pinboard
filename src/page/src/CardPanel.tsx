@@ -23,7 +23,7 @@ import {
 } from "./Editors.js";
 import { ActivityIcon, ArchiveIcon, ChevronDown, ChevronLeft, CloseIcon, TypeChip } from "./icons.js";
 import { Markdown } from "./Markdown.js";
-import { ago, claimLine, classes, clock, columnName, FIELD_LABELS, hasReadyFields, isAgent, LIST_FIELDS, MARKDOWN_FIELDS, participantName, plural, readyFieldNames, RELATION_WORDS, type ReadyRefusal } from "./model.js";
+import { ago, claimLine, classes, clock, columnName, FIELD_LABELS, hasReadyFields, isAgent, LIST_FIELDS, offersCodeLead, MARKDOWN_FIELDS, participantName, plural, readyFieldNames, RELATION_WORDS, type ReadyRefusal } from "./model.js";
 import { ReadyCheck, ReadyFields, type ReadyAnswer } from "./Ready.js";
 
 /** A decision's ask is shown at the top of its panel, not among the decision's other fields. */
@@ -323,6 +323,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
           <div className="panel-body">
             <TagEditor
               tags={card.tags}
+              offerCodeLead={offersCodeLead(board, card.tags)}
               known={knownTags.filter((tag) => !card.tags.includes(tag))}
               onAdd={(tag) => actions.update(id, { addTags: [tag] })}
               onRemove={(tag) => actions.update(id, { removeTags: [tag] })}
@@ -453,7 +454,7 @@ export function CardPanel({ board, id, detail, error, below, crumbs, cards, know
 
             {detail.problems.length > 0 ? (
               <p className="banner banner-warn" role="alert">
-                This card's file has problems, so writes to it are refused until they are fixed: {detail.problems.join("; ")}. `codelead board validate` lists them.
+                This card's file has problems, so writes to it are refused until they are fixed: {detail.problems.join("; ")}. `{board.command} validate` lists them.
               </p>
             ) : null}
             {card.archived ? (

@@ -660,7 +660,20 @@ export function SizePicker({ value, base, updated, onSave }: { value: string | u
  * overwrites nothing anyone else wrote: it is sent without the card's `updated`, and never refused
  * because something else on the card changed.
  */
-export function TagEditor({ tags, known, onAdd, onRemove }: { tags: string[]; known: string[]; onAdd: (tag: string) => Promise<string | null>; onRemove: (tag: string) => Promise<string | null> }) {
+export function TagEditor({
+  tags,
+  known,
+  onAdd,
+  onRemove,
+  offerCodeLead = false
+}: {
+  tags: string[];
+  known: string[];
+  onAdd: (tag: string) => Promise<string | null>;
+  onRemove: (tag: string) => Promise<string | null>;
+  /** Show Send to CodeLead (or Take back): only on a board CodeLead takes part in, or for a card that carries its tag (model.tsx `offersCodeLead`). */
+  offerCodeLead?: boolean;
+}) {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -688,9 +701,11 @@ export function TagEditor({ tags, known, onAdd, onRemove }: { tags: string[]; kn
   };
   return (
     <div className="tag-editor">
-      <button type="button" className="secondary small" disabled={sending} onClick={() => void toggleCodeLead()} title={forCodeLead ? "Remove for:codelead; keep the card in this column" : "Add for:codelead; keep the card in this column"}>
-        {forCodeLead ? "Take back from CodeLead" : "Send to CodeLead"}
-      </button>
+      {offerCodeLead ? (
+        <button type="button" className="secondary small" disabled={sending} onClick={() => void toggleCodeLead()} title={forCodeLead ? "Remove for:codelead; keep the card in this column" : "Add for:codelead; keep the card in this column"}>
+          {forCodeLead ? "Take back from CodeLead" : "Send to CodeLead"}
+        </button>
+      ) : null}
       {tags.map((tag) => (
         <span key={tag} className={classes("chip", tag.startsWith("repo:") && "chip-repo-plain", tag.startsWith("by:") && "chip-by", tag === FOR_CODELEAD_TAG && "chip-codelead")}>
           {tag === FOR_CODELEAD_TAG ? "CodeLead" : tag}

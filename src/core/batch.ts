@@ -7,7 +7,7 @@ import { parseYamlMapping, YamlError, type YamlMap, type YamlValue } from "./yam
 
 /**
  * A batch: several cards in one markdown file, as an agent writes them when it turns a
- * conversation into cards (`codelead board new --batch <file>`). Each card is a heading
+ * conversation into cards (`pinboard new --batch <file>`). Each card is a heading
  * `## <title>`, then a fenced YAML block, then its description:
  *
  *     ## Pick the cache

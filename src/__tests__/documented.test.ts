@@ -92,7 +92,7 @@ async function terminal(): Promise<Terminal> {
   const deps: BoardCliDependencies = { cwd: () => root, output: (line) => lines.push(line), now, home };
   expect(await runBoardInit({ name: "test-workspace", person: ["robin:Robin"], agent: ["claude:Claude Code", "codelead:CodeLead"] }, deps)).toBe(0);
   lines.splice(0);
-  const dir = path.join(root, "docs", "codelead", "board");
+  const dir = path.join(root, "docs", "pinboard");
   return {
     home,
     root,
@@ -395,7 +395,7 @@ describe("the help of init and import", () => {
     const listed = init.description().split(": ")[1]!.split(", ");
     expect(listed).toEqual(["board.json", "AGENTS.md", "events.jsonl", ".gitignore", "items/", "cursors/"]);
     expect(listed.map((name) => name.replace(/\/$/, "")).sort()).toEqual(written.sort());
-    expect(README).toContain("| `init` | Creates the board folder: `board.json`, `AGENTS.md`, `events.jsonl`, `.gitignore`, `items/`, `cursors/`. |");
+    expect(README).toContain("| `init` | Creates the board folder, `docs/pinboard` (a host's own folder under a host): `board.json`, `AGENTS.md`, `events.jsonl`, `.gitignore`, `items/`, `cursors/`.");
   });
 });
 
@@ -681,7 +681,7 @@ describe("the README's section on scheduled cards, run as written", () => {
     const config = JSON.parse(fs.readFileSync(path.join(term.dir, "board.json"), "utf8")) as Parameters<typeof agentsGuide>[0];
     fs.writeFileSync(path.join(term.dir, "board.json"), `${JSON.stringify({ ...config, columns: config.columns.filter((column) => column.id !== "ready") }, null, 2)}\n`);
     expect(await runBoardScheduleAdd("check-deps", { as: "robin", daily: true, at: "09:00", title: "x" }, deps)).toBe(1);
-    expect(term.said()).toContain("`codelead board add-ready` gives the board its Ready column.");
-    expect(section.replace(/\s+/g, " ")).toContain("On a board without Ready, `schedules add` and `schedules run` say that `codelead board add-ready` gives it the column.");
+    expect(term.said()).toContain("`pinboard add-ready` gives the board its Ready column.");
+    expect(section.replace(/\s+/g, " ")).toContain("On a board without Ready, `schedules add` and `schedules run` say that `pinboard add-ready` gives it the column.");
   });
 });

@@ -236,7 +236,7 @@ describe("a take gives one card, held for the agent by a claim", () => {
     const events = readEvents(b.dir).count;
     expect(nothing(takeCard(b.ctx, { as: "claude" }))).toMatchObject({
       reason: "no-ready-column",
-      message: "This board has no Ready column, so no card is given: Ready is where the person puts a card an agent may pick up by itself. `codelead board add-ready` gives the board its Ready column."
+      message: "This board has no Ready column, so no card is given: Ready is where the person puts a card an agent may pick up by itself. `pinboard add-ready` gives the board its Ready column."
     });
     expect(readEvents(b.dir).count).toBe(events);
     expect(getCard(b.ctx, 1).card.column).toBe("backlog");
@@ -389,7 +389,7 @@ describe("the claim is a lease", () => {
       "Refused: robin is a person; only the agent that holds a card renews its claim. Move the card yourself: a move of yours ends its claim. Nothing was written."
     );
     expect(refusal(() => renewClaim(b.ctx, 1, { as: "claude" })).message).toBe(
-      "Refused: card #1 is held by no one (it is in Ready). A claim that is not renewed runs out, and the next take returns its card to Ready: ask the board for a card again with `codelead board take --as claude`. Nothing was written."
+      "Refused: card #1 is held by no one (it is in Ready). A claim that is not renewed runs out, and the next take returns its card to Ready: ask the board for a card again with `pinboard take --as claude`. Nothing was written."
     );
     expect(refusal(() => renewClaim(b.ctx, 2, { as: "claude", leaseMinutes: 500 })).code).toBe("claim");
   });
@@ -440,7 +440,7 @@ describe("the rules every write keeps for Ready and for a claimed card", () => {
     for (const to of ["in-progress", "backlog"]) {
       const refused = refusal(() => moveCard(b.ctx, 1, { as: "claude", to }));
       expect(refused.code).toBe("column");
-      expect(refused.message).toMatch(/^Refused: claude is an agent and does not move a card out of Ready \(#1 into (In progress|Backlog)\): an agent asks the board for its card with `codelead board take --as claude`, which gives it the next card it may work, held for it in In progress\. Nothing was written\.$/);
+      expect(refused.message).toMatch(/^Refused: claude is an agent and does not move a card out of Ready \(#1 into (In progress|Backlog)\): an agent asks the board for its card with `pinboard take --as claude`, which gives it the next card it may work, held for it in In progress\. Nothing was written\.$/);
     }
     expect(getCard(b.ctx, 1).card.column).toBe("ready");
     // The person moves it anywhere, with no claim.
@@ -454,7 +454,7 @@ describe("the rules every write keeps for Ready and for a claimed card", () => {
     const moved = refusal(() => moveCard(b.ctx, 1, { as: "codex", to: "for-review" }));
     expect([moved.code, moved.message]).toEqual(["claim", "Refused: card #1 is held by claude (its claim runs until 2026-11-25T10:30:00Z); codex may comment on it, not move it. Nothing was written."]);
     expect(refusal(() => moveCard(b.ctx, 1, { as: "claude", to: "backlog" })).message).toBe(
-      'Refused: card #1 is held by claude (its claim runs until 2026-11-25T10:30:00Z): hand it to For review when the work is done, or give it back to Ready with `codelead board release 1 --as claude --reason "…"`; not into Backlog. Nothing was written.'
+      'Refused: card #1 is held by claude (its claim runs until 2026-11-25T10:30:00Z): hand it to For review when the work is done, or give it back to Ready with `pinboard release 1 --as claude --reason "…"`; not into Backlog. Nothing was written.'
     );
     for (const as of ["codex", "claude"]) {
       const fields = refusal(() => updateCard(b.ctx, 1, { as, changes: { fields: { limitMinutes: 90 } } }));

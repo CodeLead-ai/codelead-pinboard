@@ -308,10 +308,14 @@ export const RevealIcon = (props: IconProps) => (
   </Svg>
 );
 
-/** The CodeLead-AI mark (navy disc, the C in the blue to cyan gradient, the L in white), as the run report draws it. */
+/**
+ * The publisher's mark (navy disc, the C in the blue to cyan gradient, the L in white), as the run
+ * report draws it. Beside the word Pinboard in the top bar, it is a picture only: a screen reader
+ * reads the word, not the mark.
+ */
 export function BrandMark({ size = 26 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 100 100" role="img" aria-label="CodeLead-AI">
+    <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true" focusable="false">
       <defs>
         <linearGradient id="pinboard-mark" x1="0" y1="1" x2="1" y2="0">
           <stop offset="0" stopColor="#1E5EFF" />

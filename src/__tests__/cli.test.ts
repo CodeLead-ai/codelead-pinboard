@@ -43,7 +43,7 @@ async function terminal(): Promise<Terminal> {
   const lines: string[] = [];
   return {
     root,
-    dir: path.join(root, "docs", "codelead", "board"),
+    dir: path.join(root, "docs", "pinboard"),
     lines,
     deps: { cwd: () => path.join(root, "src", "deep"), output: (line) => lines.push(line), now: () => new Date(time), home: "/home/tester" },
     tick: (seconds = 60) => {
@@ -66,18 +66,18 @@ describe("codelead board, command by command, through each command's function", 
     expect(await runBoardInit({ name: "test-workspace", person: ["robin:Robin"], agent: ["claude:Claude Code"] }, term.deps)).toBe(0);
     expect(term.said()).toBe(
       [
-        "Board created in ../../docs/codelead/board: board.json, AGENTS.md, events.jsonl, .gitignore, items/, cursors/.",
-        "Participants: robin (person), claude (agent). Agents read ../../docs/codelead/board/AGENTS.md.",
+        "Board created in ../../docs/pinboard: board.json, AGENTS.md, events.jsonl, .gitignore, items/, cursors/.",
+        "Participants: robin (person), claude (agent). Agents read ../../docs/pinboard/AGENTS.md.",
         "",
         "Tell the agent, once, in the file it reads at the start of every session (CLAUDE.md, a root AGENTS.md or the like):",
-        "  This repository has a Pinboard in docs/codelead/board. Read docs/codelead/board/AGENTS.md once per session, take part as `claude`, and run `codelead board check --as claude` at the start of the session and whenever asked; check again every 30 minutes while the session runs where you have a timer (Claude Code: `/loop 30m codelead board check --as claude`).",
-        'Before that file says it, the first session starts with one sentence to the agent: "Read docs/codelead/board/AGENTS.md and check the board as claude."'
+        "  This repository has a Pinboard in docs/pinboard. Read docs/pinboard/AGENTS.md once per session, take part as `claude`, and run `pinboard check --as claude` at the start of the session and whenever asked; check again every 30 minutes while the session runs where you have a timer (Claude Code: `/loop 30m pinboard check --as claude`).",
+        'Before that file says it, the first session starts with one sentence to the agent: "Read docs/pinboard/AGENTS.md and check the board as claude."'
       ].join("\n")
     );
     // The words name the command the person typed (the host's), and with two agents each is named.
-    expect(tellTheAgent("docs/codelead/board", [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }], 20, "pinboard")).toEqual({
-      paragraph: "This repository has a Pinboard in docs/codelead/board. Read docs/codelead/board/AGENTS.md once per session, take part under your own id (`claude` for Claude Code, `codex` for Codex), and run `pinboard check --as <you>` at the start of the session and whenever asked; check again every 20 minutes while the session runs where you have a timer (Claude Code: `/loop 20m pinboard check --as <you>`).",
-      firstSentence: "Read docs/codelead/board/AGENTS.md and check the board under your own id."
+    expect(tellTheAgent("docs/pinboard", [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }], 20, "pinboard")).toEqual({
+      paragraph: "This repository has a Pinboard in docs/pinboard. Read docs/pinboard/AGENTS.md once per session, take part under your own id (`claude` for Claude Code, `codex` for Codex), and run `pinboard check --as <you>` at the start of the session and whenever asked; check again every 20 minutes while the session runs where you have a timer (Claude Code: `/loop 20m pinboard check --as <you>`).",
+      firstSentence: "Read docs/pinboard/AGENTS.md and check the board under your own id."
     });
     expect(fs.readdirSync(term.dir).sort()).toEqual([".gitignore", "AGENTS.md", "board.json", "cursors", "events.jsonl", "items"]);
     expect(JSON.parse(fs.readFileSync(path.join(term.dir, "board.json"), "utf8"))).toMatchObject({ name: "test-workspace", check: { intervalMinutes: 30 }, nextId: 1 });
@@ -104,7 +104,9 @@ describe("codelead board, command by command, through each command's function", 
   it("every command but init says so when there is no board, and exits 2", async () => {
     const term = await terminal();
     expect(await runBoardCheck({}, term.deps)).toBe(2);
-    expect(term.said()).toBe(`No board at ${term.dir} (no board.json there). Run \`codelead board init\` in the repository first.`);
+    expect(term.said()).toBe(
+      `No board here: there is no board.json in docs/pinboard or docs/codelead/board of ${term.root}. Run \`pinboard init\` there to make one, or give --board <folder> to name a board's folder.`
+    );
     expect(await runBoardValidate({}, term.deps)).toBe(2);
     expect(fs.existsSync(term.dir)).toBe(false);
   });
@@ -116,7 +118,7 @@ describe("codelead board, command by command, through each command's function", 
 
     fs.writeFileSync(path.join(term.root, "body.md"), "Quote AGENTS.md rather than restating it.\n");
     expect(await runBoardNew({ as: "robin", type: "task", title: "Write the skill", tag: ["repo:codelead"], bodyFile: "../../body.md" }, term.deps)).toBe(0);
-    expect(term.said()).toBe("Created #1 (task) in Inbox: Write the skill\n../../docs/codelead/board/items/0001-write-the-skill.md");
+    expect(term.said()).toBe("Created #1 (task) in Inbox: Write the skill\n../../docs/pinboard/items/0001-write-the-skill.md");
 
     expect(await runBoardCheck({ as: "claude" }, term.deps)).toBe(0);
     expect(term.said()).toBe(

@@ -250,10 +250,18 @@ describe("the design's examples are the formats (golden files)", () => {
     };
     const own = expected.map((line) => lines[line] ?? line);
     expect(own.filter((line, index) => line !== expected[index])).toHaveLength(9);
-    expect(agentsGuide(config)).toBe(own.join("\n"));
-    expect(agentsGuide(config, { command: "pinboard" })).toBe(own.join("\n"));
+    // On a board CodeLead does not take part in, the sentence on the other name is not said: the guide names no other program.
+    const said = [lines[otherName[0]!], lines[otherName[1]!]];
+    const ownNow = own.filter((line) => !said.includes(line));
+    expect(ownNow).toHaveLength(own.length - 2);
+    expect(agentsGuide(config)).toBe(ownNow.join("\n"));
+    expect(agentsGuide(config, { command: "pinboard" })).toBe(ownNow.join("\n"));
+    expect(ownNow.join("\n")).not.toMatch(/codelead/i);
+    // The text such a board got before, with the sentence, is still the package's own: a program may write it again.
     expect(own.join("\n").match(/codelead board/g)).toHaveLength(1);
+    expect(isPackageGuide(own.join("\n"), config)).toBe(true);
     expect(isPackageGuide(own.join("\n"), config, { command: "codelead board" })).toBe(true);
+    expect(isPackageGuide(ownNow.join("\n"), config, { command: "codelead board" })).toBe(true);
 
     // Another host's words: its commands, and the package's own bin as the other name.
     const acme = agentsGuide(config, { command: "acme board" });
