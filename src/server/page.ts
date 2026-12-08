@@ -176,7 +176,7 @@ export function contentSecurityPolicy(html: string): string {
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
-    // The page may be framed by a VS Code webview (the CodeLead extension hosts the board as a tab, card #268/#286) and by
+    // The page may be framed by a VS Code webview (an editor extension can host the board as a tab) and by
     // nothing else: the server listens on the loopback only, and a stranger's page framing it would still be refused. Every
     // ancestor must be allowed: the webview's own frame (vscode-webview:) and the desktop workbench window around it
     // (vscode-file:, Electron's scheme for VS Code's own pages).
