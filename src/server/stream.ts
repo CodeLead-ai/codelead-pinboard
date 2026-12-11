@@ -206,6 +206,12 @@ export class BoardStream {
   /** Reads the folder now and announces every difference since the last announcement. */
   public scan(): void {
     if (this.closed) return;
+    this.read();
+    this.synthesizeWhenSettled();
+  }
+
+  /** Reads the folder and announces every difference since the last announcement; a card file that changed starts the quiet time again. */
+  private read(): void {
     if (this.debounce) clearTimeout(this.debounce);
     this.debounce = undefined;
     try {
@@ -238,7 +244,6 @@ export class BoardStream {
       // and the route it calls answers with the core's words.
       this.broadcast("board", { problem: error instanceof Error ? error.message : String(error) });
     }
-    this.synthesizeWhenSettled();
   }
 
   /** Writes to one page, unless its connection has gone (a keep-alive can come after a close). */
@@ -374,6 +379,15 @@ export class BoardStream {
       return;
     }
     this.gitWaits = 0;
+    // The quiet time counts from the changes the watcher was told of, and a notice can come late (the
+    // file system is busy) or wait behind other work of the process: the folder is read first, so a
+    // change not told of yet has its card announced first, and a quiet time of its own.
+    this.read();
+    const quiet = this.cardsChangedAt + this.options.settleMs - Date.now();
+    if (quiet > 0) {
+      this.settle = setTimeout(() => this.synthesizeWhenSettled(), quiet);
+      return;
+    }
     this.synthesisOwed = false;
     try {
       const result = trySynthesizeEvents(this.ctx);

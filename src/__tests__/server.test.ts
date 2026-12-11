@@ -113,8 +113,8 @@ interface Running {
   call: <T>(method: string, route: string, body?: unknown, headers?: Record<string, string>) => Promise<{ status: number; body: T }>;
 }
 
-async function serve(f: Fixture, options: { watch?: boolean; settleMs?: number; log?: (line: string) => void } = {}): Promise<Running> {
-  const server = createBoardServer({ dir: f.dir, root: f.root, home: "/home/tester", now: f.now, pageDir: f.pageDir, watch: options.watch ?? false, debounceMs: 20, settleMs: options.settleMs ?? 60, log: options.log ?? (() => undefined) });
+async function serve(f: Fixture, options: { watch?: boolean; settleMs?: number; debounceMs?: number; log?: (line: string) => void } = {}): Promise<Running> {
+  const server = createBoardServer({ dir: f.dir, root: f.root, home: "/home/tester", now: f.now, pageDir: f.pageDir, watch: options.watch ?? false, debounceMs: options.debounceMs ?? 20, settleMs: options.settleMs ?? 60, log: options.log ?? (() => undefined) });
   const { url, port } = await server.listen(0);
   cleanups.push(() => server.close());
   const call = async <T>(method: string, route: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: T }> => {
@@ -594,6 +594,27 @@ describe("the board's process: the event stream and the watcher", () => {
     // A card file that goes away is announced as removed.
     fs.rmSync(f.cardFile(3));
     expect((await stream.next((message) => message.event === "card")).data).toEqual({ id: 3, removed: true });
+  });
+
+  it("the watcher: a change it has not been told of when its quiet time ends (the notice comes late) is not read at once: its card is announced first, the line by unknown a quiet time later", async () => {
+    const f = await fixture();
+    seed(f);
+    // The notices come late: a debounce longer than the quiet time stands for a busy file system or
+    // process. The quiet time owed since the start ends before the notice of the edit below.
+    const { url } = await serve(f, { watch: true, settleMs: 300, debounceMs: 1500 });
+    const stream = openStream(new URL("/api/stream", url).toString());
+    await stream.next((message) => message.event === "ready");
+
+    const file = f.cardFile(2);
+    fs.writeFileSync(file, `${fs.readFileSync(file, "utf8")}\n### claude · 2026-10-04T10:10:00Z\nWritten by hand.\n`);
+    const first = await stream.next((message) => message.event === "card" || message.event === "event");
+    const seenAt = Date.now();
+    expect(first.event).toBe("card");
+    expect(first.data).toMatchObject({ id: 2, card: { comments: 1 } });
+    expect(unknownLines(f.dir)).toBe(0);
+    const synthesized = await stream.next((message) => message.event === "event");
+    expect(Date.now() - seenAt).toBeGreaterThanOrEqual(250);
+    expect(synthesized.data).toMatchObject({ by: "unknown", item: 2, data: { synthesized: true, fields: ["thread"] } });
   });
 
   it("the watcher: while git holds its index's lock (writing the working tree), a change without an event waits, and the log says so once; once git is done, it is announced", async () => {
