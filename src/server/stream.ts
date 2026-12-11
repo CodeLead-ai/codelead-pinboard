@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   cardRanks,
   digest,
+  gitIsWriting,
   isBoardRefusal,
   LOCK_FILE,
   readSchedules,
@@ -355,6 +356,12 @@ export class BoardStream {
       return;
     }
     this.settle = undefined;
+    if (gitIsWriting(this.ctx.dir)) {
+      // git is writing the working tree; the core would read nothing from it: wait as long again.
+      this.cardsChangedAt = Date.now();
+      this.settle = setTimeout(() => this.synthesizeWhenSettled(), this.options.settleMs);
+      return;
+    }
     this.synthesisOwed = false;
     try {
       if (synthesizeEvents(this.ctx).length > 0) this.scan();

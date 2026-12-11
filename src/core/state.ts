@@ -20,6 +20,9 @@ export interface CardState {
   hash: string;
   /** How many events named the card when the state was taken. */
   events: number;
+  /** A digest of the last of those events (its line); absent in a state taken before it was kept. */
+  last?: string;
+  /** A digest of each part of the card as last read; for a file that could not be read, the card's last readable parts. */
   parts: Record<string, string>;
 }
 

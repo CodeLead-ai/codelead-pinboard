@@ -64,6 +64,7 @@ export {
   defaultParticipants,
   findRepositoryRoot,
   getCard,
+  gitIsWriting,
   initBoard,
   listCards,
   markOpened,

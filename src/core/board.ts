@@ -36,7 +36,7 @@ import { appendCommentText, cardFileName, fileNameFitsId, normalizeBody, parseCa
 import { claimFindings, claimOn, refuseAgentClaimedFields, refuseAgentForTags, requireMayMoveClaimed } from "./claim.js";
 import { cursorProblems, readCursor, writeCursor, type CursorFile } from "./cursors.js";
 import { BoardRefusal } from "./errors.js";
-import { addressedTo, appendEvents, decisionOf, eventsPath, excerpt, readEvents, type ReadEvent } from "./events.js";
+import { addressedTo, appendEvents, decisionOf, eventLine, eventsPath, excerpt, readEvents, type ReadEvent } from "./events.js";
 import { LOCK_FILE, withBoardLock, writeFileAtomic } from "./files.js";
 import { findUnsafe, PRIVATE_NAMES_FILE, readPrivateNames, refuseUnsafe, rewritePaths, unsafeWords, type GuardScope } from "./guard.js";
 import type { SanitizerFactory } from "./sanitize.js";
@@ -174,6 +174,27 @@ export function findRepositoryRoot(start: string): string | undefined {
     if (parent === current) return undefined;
     current = parent;
   }
+}
+
+/**
+ * True while git writes the working tree of the repository a folder is in: git holds its index's
+ * lock (`index.lock`) through a checkout, a merge, each step of a rebase, a reset, a stash. A
+ * linked worktree's `.git` is a file that names its own git folder. False outside git.
+ */
+export function gitIsWriting(dir: string): boolean {
+  const root = findRepositoryRoot(dir);
+  if (root === undefined) return false;
+  let gitDir = path.join(root, ".git");
+  try {
+    if (!fs.statSync(gitDir).isDirectory()) {
+      const named = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(gitDir, "utf8"));
+      if (!named) return false;
+      gitDir = path.resolve(root, named[1]!);
+    }
+  } catch {
+    return false;
+  }
+  return fs.existsSync(path.join(gitDir, "index.lock"));
 }
 
 /**
@@ -767,21 +788,51 @@ function normalizeTags(tags: string[], rewrite: (tag: string) => string = (tag) 
 // ---------------------------------------------------------------------------------------------
 // What this machine saw of each card, and the events nobody wrote
 
-function countByItem(events: ReadEvent[]): Map<string, number> {
-  const counts = new Map<string, number>();
+/** What the log says of one card: how many events name it, and the last of them. */
+interface Named {
+  count: number;
+  last?: BoardEvent;
+}
+
+const NAMED_BY_NONE: Named = { count: 0 };
+
+function namedByItem(events: ReadEvent[]): Map<string, Named> {
+  const named = new Map<string, Named>();
   for (const { event } of events) {
     if (event.item === undefined) continue;
     const key = String(event.item);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    named.set(key, { count: (named.get(key)?.count ?? 0) + 1, last: event });
   }
-  return counts;
+  return named;
 }
 
-/** The event a card's file owes when it changed (or appeared) with no event naming it since this machine last saw it. */
-function unrecordedEvent(ctx: BoardContext, item: LoadedCard, state: CardState | undefined, count: number): BoardEvent | undefined {
+/** A digest of an event as its line says it: what tells one event from another. */
+function eventDigest(event: BoardEvent): string {
+  return digest(eventLine(event));
+}
+
+/** The log as it names a card, as a state keeps it. */
+function namedState(named: Named): Pick<CardState, "events" | "last"> {
+  return { events: named.count, ...(named.last ? { last: eventDigest(named.last) } : {}) };
+}
+
+/** True when the log names the card as it did when the state was taken: as many events, the same last one (a state kept before the last one was compares the count alone). */
+function sameLog(state: CardState, named: Named): boolean {
+  if (named.count !== state.events) return false;
+  return state.last === undefined || (named.last !== undefined && eventDigest(named.last) === state.last);
+}
+
+/**
+ * The event a card's file owes when it changed (or appeared) with no event naming it since this
+ * machine last took it. A changed file is announced only when the log names the card just as it
+ * did then (as many events, the same last one): more events came with the change, and fewer, or
+ * another last one, mean the log was rewritten (a checkout, a reset, a line dropped by hand), so the
+ * file is taken as it is. A change that leaves every part of the card as it was (line endings, a
+ * byte-order mark, the layout of the front matter) is no change of the card.
+ */
+function unrecordedEvent(ctx: BoardContext, item: LoadedCard, state: CardState | undefined, named: Named): BoardEvent | undefined {
   const key = idKeyOf(item);
   if (key === undefined) return undefined;
-  const hash = digest(item.raw);
   const itemId: CardId = item.card?.id !== undefined && item.card.id !== "" ? item.card.id : /^\d+$/.test(key) ? Number(key) : key;
   // The event's time is the file's, read only for an event that is owed.
   const at = (): string => {
@@ -793,20 +844,34 @@ function unrecordedEvent(ctx: BoardContext, item: LoadedCard, state: CardState |
   };
   const unreadable = item.card ? {} : { problem: "the card's file cannot be read as a card" };
   if (!state) {
-    if (count > 0) return undefined;
+    if (named.count > 0) return undefined;
     return { at: at(), by: UNKNOWN_PARTICIPANT, item: itemId, kind: "item.created", data: { synthesized: true, file: item.file, ...(item.card ? { title: item.card.title } : {}), ...unreadable } };
   }
-  if (state.hash === hash || count > state.events) return undefined;
+  if (state.hash === digest(item.raw) || !sameLog(state, named)) return undefined;
   const fields = item.card ? changedParts(state.parts, partsOf(item.card)) : [];
+  if (item.card && fields.length === 0) return undefined;
   return { at: at(), by: UNKNOWN_PARTICIPANT, item: itemId, kind: "item.updated", data: { synthesized: true, fields, ...unreadable } };
+}
+
+/**
+ * This machine's state of a card after a reading. A file that cannot be read as a card (a merge's
+ * conflict markers in it, a write seen half done) is no card to judge the next file by: unless a
+ * line was written for it, its state keeps the card's last readable parts and the log as it named
+ * the card then, so that the events that came meanwhile explain the file written next.
+ */
+function cardStateOf(item: LoadedCard, kept: CardState | undefined, named: Named, event: BoardEvent | undefined): CardState {
+  const file = { file: item.file, hash: digest(item.raw) };
+  if (event) return { ...file, events: named.count + 1, last: eventDigest(event), parts: item.card ? partsOf(item.card) : (kept?.parts ?? {}) };
+  if (item.card) return { ...file, ...namedState(named), parts: partsOf(item.card) };
+  return { ...file, events: kept?.events ?? 0, ...(kept?.last !== undefined ? { last: kept.last } : {}), parts: kept?.parts ?? {} };
 }
 
 /** After the board's own write: the written cards as they now are. The stamps of the files are dropped, since the write changed them. */
 function noteCards(ctx: BoardContext, written: Array<{ id: CardId; file: string; raw: string; data: CardData }>): void {
   const { cards } = readCardStates(ctx.dir);
-  const counts = countByItem(readEvents(ctx.dir).events);
+  const named = namedByItem(readEvents(ctx.dir).events);
   for (const entry of written) {
-    cards[String(entry.id)] = { file: entry.file, hash: digest(entry.raw), events: counts.get(String(entry.id)) ?? 0, parts: partsOf(entry.data) };
+    cards[String(entry.id)] = { file: entry.file, hash: digest(entry.raw), ...namedState(named.get(String(entry.id)) ?? NAMED_BY_NONE), parts: partsOf(entry.data) };
   }
   writeCardStates(ctx.dir, { cards });
 }
@@ -836,23 +901,33 @@ function filesSeen(ctx: BoardContext, items: LoadedCard[], log: { before?: FileS
  * `synthesizeEvents`). A reading that announced nothing also records the files' stamps, so that
  * the next check can tell from the stamps alone that nothing changed. Returns the events it
  * appended, the cards it read and the log as it read it. Runs under the board's lock.
+ *
+ * git writes the log before the cards (a pull, a rebase, a checkout), so a reading made while git
+ * writes, or one during which the log changed, can pair a log with cards of another version: it
+ * writes no line and keeps nothing, and the next reading judges the files.
  */
 function readAndSynthesize(ctx: BoardContext): { synthesized: BoardEvent[]; items: LoadedCard[]; log: ReturnType<typeof readEvents> } {
   const before = fileStamp(eventsPath(ctx.dir));
+  // After the log's stamp: git that wrote the log before it still holds its lock while it writes the cards.
+  const gitWrote = gitIsWriting(ctx.dir);
   const log = readEvents(ctx.dir);
   const after = fileStamp(eventsPath(ctx.dir));
-  const counts = countByItem(log.events);
-  const states = readCardStates(ctx.dir);
   const items = readItems(ctx, true);
+  const end = fileStamp(eventsPath(ctx.dir));
+  const logKept = before === undefined ? end === undefined : sameStamp(before, end);
+  if (gitWrote || !logKept || gitIsWriting(ctx.dir)) return { synthesized: [], items, log };
+  const named = namedByItem(log.events);
+  const states = readCardStates(ctx.dir);
   const next: Record<string, CardState> = {};
   const synthesized: BoardEvent[] = [];
   for (const item of items) {
     const key = idKeyOf(item);
     if (key === undefined) continue;
-    const count = counts.get(key) ?? 0;
-    const event = unrecordedEvent(ctx, item, states.cards[key], count);
+    const kept = states.cards[key];
+    const said = named.get(key) ?? NAMED_BY_NONE;
+    const event = unrecordedEvent(ctx, item, kept, said);
     if (event) synthesized.push(event);
-    next[key] = { file: item.file, hash: digest(item.raw), events: count + (event ? 1 : 0), parts: item.card ? partsOf(item.card) : {} };
+    next[key] = cardStateOf(item, kept, said, event);
   }
   appendEvents(ctx.dir, synthesized);
   const files = synthesized.length === 0 ? filesSeen(ctx, items, { before, after, lines: log.count }) : undefined;
@@ -921,7 +996,7 @@ export function writeCardChange(ctx: BoardContext, loaded: LoadedCard, at: strin
   if (result.events.length === 0) return { card, events: [] };
   // A change someone made to this card's file without an event is announced before this one.
   const key = String(card.id);
-  const owed = unrecordedEvent(ctx, loaded, readCardStates(ctx.dir).cards[key], countByItem(readEvents(ctx.dir).events).get(key) ?? 0);
+  const owed = unrecordedEvent(ctx, loaded, readCardStates(ctx.dir).cards[key], namedByItem(readEvents(ctx.dir).events).get(key) ?? NAMED_BY_NONE);
   const next: CardData = { ...(result.next ?? card), updated: at };
   let text = updateCardText(loaded.raw, card, next);
   if (result.comment) text = appendCommentText(text, result.comment);

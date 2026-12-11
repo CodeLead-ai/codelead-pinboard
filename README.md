@@ -946,6 +946,18 @@ The card is the truth; the line is what a check reports. A card file that change
 (a hand edit, an agent that forgot) gets an event by `unknown` at the next check, or from the
 page's process once the file has been quiet.
 
+What git does to the board's files is not such a change, and gets no line, so that a pull leaves
+the working tree clean:
+
+- a card written again with other line endings or a byte-order mark (`core.autocrlf` on a rebase):
+  no part of the card changed;
+- a log that names a card fewer times than before, or with another last line (a checkout, a reset,
+  a line dropped by hand): the files are taken as they are;
+- a card that cannot be read while a merge's conflict is in it: the events that came with the
+  merge explain the card once the conflict is resolved;
+- a reading made while git writes the working tree (it holds `index.lock`; git writes the log
+  before the cards): the next reading judges the files.
+
 ### `cursors/<participant>.json`
 
 ```json

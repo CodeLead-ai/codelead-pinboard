@@ -580,6 +580,27 @@ describe("the board's process: the event stream and the watcher", () => {
     fs.rmSync(f.cardFile(3));
     expect((await stream.next((message) => message.event === "card")).data).toEqual({ id: 3, removed: true });
   });
+
+  it("the watcher: while git holds its index's lock (writing the working tree), a change without an event waits; once git is done, it is announced", async () => {
+    const f = await fixture();
+    seed(f);
+    const lock = path.join(f.root, ".git", "index.lock");
+    fs.writeFileSync(lock, "");
+    const { url } = await serve(f, { watch: true, settleMs: 300 });
+    const stream = openStream(new URL("/api/stream", url).toString());
+    await stream.next((message) => message.event === "ready");
+
+    const file = f.cardFile(2);
+    fs.writeFileSync(file, `${fs.readFileSync(file, "utf8")}\n### claude · 2026-10-04T10:10:00Z\nWritten while git was at work.\n`);
+    await stream.next((message) => message.event === "card");
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(readEvents(f.dir).events.filter(({ event }) => event.by === "unknown")).toHaveLength(0);
+
+    fs.rmSync(lock);
+    const synthesized = await stream.next((message) => message.event === "event", 5000);
+    expect(synthesized.data).toMatchObject({ by: "unknown", item: 2, kind: "item.updated", data: { synthesized: true, fields: ["thread"] } });
+    expect(readEvents(f.dir).events.filter(({ event }) => event.by === "unknown")).toHaveLength(1);
+  });
 });
 
 describe("codelead board serve", () => {
