@@ -37,7 +37,7 @@ import { claimFindings, claimOn, refuseAgentClaimedFields, refuseAgentForTags, r
 import { cursorProblems, readCursor, writeCursor, type CursorFile } from "./cursors.js";
 import { BoardRefusal } from "./errors.js";
 import { addressedTo, appendEvents, decisionOf, eventLine, eventsPath, excerpt, readEvents, type ReadEvent } from "./events.js";
-import { LOCK_FILE, withBoardLock, writeFileAtomic } from "./files.js";
+import { LOCK_FILE, sleepSync, withBoardLock, writeFileAtomic } from "./files.js";
 import { findUnsafe, PRIVATE_NAMES_FILE, readPrivateNames, refuseUnsafe, rewritePaths, unsafeWords, type GuardScope } from "./guard.js";
 import type { SanitizerFactory } from "./sanitize.js";
 import { cardColorOf, checkedAsk, checkedDecided, decisionProblems, readDecision, requireCardColor, type DecisionWriter } from "./marks.js";
@@ -207,6 +207,32 @@ export function gitWritingLock(dir: string): string | undefined {
 /** True while git writes the working tree of the repository a folder is in (`gitWritingLock`). */
 export function gitIsWriting(dir: string): boolean {
   return gitWritingLock(dir) !== undefined;
+}
+
+/** How long a write of the board waits for git to finish writing the working tree, and how often it looks. */
+const GIT_WAIT_MS = 2_000;
+const GIT_WAIT_STEP_MS = 50;
+
+/**
+ * Waits a short while for git to finish writing the working tree before the board writes its files:
+ * a card or a line written while git writes could be written over by git (a pull writes the log and
+ * the cards of the commits it brings), the write told done and its words lost. Refused as busy when
+ * git still writes after two seconds, and nothing is written. A write git begins after this look is
+ * not caught.
+ */
+function waitForGit(ctx: BoardContext): void {
+  const deadline = Date.now() + GIT_WAIT_MS;
+  for (;;) {
+    const lock = gitWritingLock(ctx.dir);
+    if (lock === undefined) return;
+    if (Date.now() >= deadline) {
+      throw new BoardRefusal(
+        "busy",
+        `Refused: git is writing the working tree (a pull or a checkout is running: ${lock} is there); nothing was written. Try again in a moment. A lock left by a git that stopped counts no more ten minutes after it was made.`
+      );
+    }
+    sleepSync(GIT_WAIT_STEP_MS);
+  }
 }
 
 /**
@@ -1029,6 +1055,8 @@ function writable(loaded: LoadedCard, command: string = PACKAGE_COMMAND): Card {
 export function writeCardChange(ctx: BoardContext, loaded: LoadedCard, at: string, result: Change): WriteResult {
   const card = writable(loaded, commandOf(ctx));
   if (result.events.length === 0) return { card, events: [] };
+  // Not while git writes the working tree; a card git wrote meanwhile is refused as changed below.
+  waitForGit(ctx);
   // A change someone made to this card's file without an event is announced before this one.
   const key = String(card.id);
   const owed = unrecordedEvent(ctx, loaded, readCardStates(ctx.dir).cards[key], namedByItem(readEvents(ctx.dir).events).get(key) ?? NAMED_BY_NONE);
@@ -1126,6 +1154,8 @@ export function changeCard(
   change: (card: Card, config: BoardConfig, participant: Participant, at: string, cards: Card[]) => Change
 ): WriteResult {
   return withBoardLock(ctx.dir, () => {
+    // Read the card once git is done writing it.
+    waitForGit(ctx);
     const { config } = readBoardConfig(ctx.dir, commandOf(ctx));
     const participant = requireParticipant(config, as);
     const items = readItems(ctx);
@@ -1276,6 +1306,7 @@ function labelled<T>(label: string | undefined, work: () => T): T {
  */
 export function createCards(ctx: BoardContext, as: string, inputs: NewCardInput[], options: CreateOptions = {}): WriteResult[] {
   return withBoardLock(ctx.dir, () => {
+    waitForGit(ctx);
     const file = readBoardConfig(ctx.dir, commandOf(ctx));
     const { config } = file;
     const participant = requireParticipant(config, as);

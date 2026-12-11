@@ -4,7 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addComment, boardContext, checkBoard, createCard, gitIsWriting, initBoard, moveCard, parseCardText, readEvents, type BoardContext, type BoardEvent, type Participant } from "../core/index.js";
+import { runBoardReply } from "../cli/board.js";
+import { addComment, boardContext, BoardRefusal, checkBoard, createCard, getCard, gitIsWriting, initBoard, moveCard, parseCardText, readEvents, type BoardContext, type BoardEvent, type Participant } from "../core/index.js";
 
 /**
  * A board shared by git between machines: what a pull, a rebase, a conflict or a checkout leaves in
@@ -517,10 +518,112 @@ describe("the log and the cards as git leaves them", () => {
     createCard(board.ctx, "robin", { type: "task", title: "One" });
     checkBoard(board.ctx, { as: "claude", ack: true });
     const file = "items/0001-one.md";
-    const crlf = `﻿${board.read(file).replace(/\n/g, "\r\n")}`;
+    const crlf = `\uFEFF${board.read(file).replace(/\n/g, "\r\n")}`;
     board.write(file, crlf);
     expect(synthesized(board.ctx)).toEqual([]);
     board.write(file, crlf.replace("column: inbox", "column: backlog"));
     expect(synthesized(board.ctx).map((event) => event.data)).toEqual([{ synthesized: true, fields: ["column"] }]);
   });
+});
+
+/** The error `work` throws: a refusal of the board, or the test fails. */
+function refusalOf(work: () => unknown): BoardRefusal {
+  try {
+    work();
+  } catch (error) {
+    if (error instanceof BoardRefusal) return error;
+    throw error;
+  }
+  throw new Error("the board wrote: it was meant to refuse");
+}
+
+const GIT_WRITES_WORDS = /^Refused: git is writing the working tree \(a pull or a checkout is running: .*index\.lock is there\); nothing was written\. Try again in a moment\./;
+
+describe("the board's own writes while git writes the working tree", () => {
+  it("a comment or a new card waits for git, then is refused as busy with the reason and the way out; nothing is written, and the command line says so", async () => {
+    const time = clock();
+    const board = await boardBesideGit(time);
+    createCard(board.ctx, "robin", { type: "task", title: "One" });
+    fs.writeFileSync(path.join(board.gitDir, "index.lock"), "");
+    const files = { card: board.read("items/0001-one.md"), log: board.read("events.jsonl"), config: board.read("board.json") };
+
+    const started = Date.now();
+    const comment = refusalOf(() => addComment(board.ctx, 1, { as: "claude", body: "Lost under the pull?" }));
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
+    expect([comment.code, comment.message]).toEqual(["busy", expect.stringMatching(GIT_WRITES_WORDS)]);
+    const card = refusalOf(() => createCard(board.ctx, "robin", { type: "task", title: "Two" }));
+    expect([card.code, card.message]).toEqual(["busy", expect.stringMatching(GIT_WRITES_WORDS)]);
+    expect({ card: board.read("items/0001-one.md"), log: board.read("events.jsonl"), config: board.read("board.json") }).toEqual(files);
+    expect(fs.readdirSync(path.join(board.ctx.dir, "items"))).toEqual(["0001-one.md"]);
+
+    const said: string[] = [];
+    const exit = await runBoardReply("1", { as: "claude", text: "From the command line." }, { cwd: () => path.dirname(path.dirname(board.ctx.dir)), output: (line) => said.push(line), now: time.now, home: "/home/tester" });
+    expect(exit).toBe(1);
+    expect(said.join("\n")).toMatch(GIT_WRITES_WORDS);
+    expect(board.read("items/0001-one.md")).toBe(files.card);
+  }, GIT_TIMEOUT);
+
+  it("a write made while git finishes waits for it, then is written", async () => {
+    const time = clock();
+    const board = await boardBesideGit(time);
+    createCard(board.ctx, "robin", { type: "task", title: "One" });
+    const lock = path.join(board.gitDir, "index.lock");
+    fs.writeFileSync(lock, "");
+    // Another process lets the lock go a moment later, as git does when it is done.
+    const git = spawn(process.execPath, ["-e", `setTimeout(() => require("node:fs").rmSync(${JSON.stringify(lock)}, { force: true }), 300)`], { stdio: "ignore" });
+    const ended = new Promise((resolve) => git.on("close", resolve));
+    try {
+      const started = Date.now();
+      const written = addComment(board.ctx, 1, { as: "claude", body: "After git." });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+      expect(fs.existsSync(lock)).toBe(false);
+      expect(written.events.map((event) => event.kind)).toEqual(["comment.added"]);
+      expect(board.read("items/0001-one.md")).toContain("After git.");
+    } finally {
+      await ended;
+    }
+  }, GIT_TIMEOUT);
+
+  it("a lock left by a git that stopped (older than ten minutes) does not hold a write", async () => {
+    const time = clock();
+    const board = await boardBesideGit(time);
+    createCard(board.ctx, "robin", { type: "task", title: "One" });
+    const lock = path.join(board.gitDir, "index.lock");
+    fs.writeFileSync(lock, "");
+    const old = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(lock, old, old);
+    const started = Date.now();
+    addComment(board.ctx, 1, { as: "claude", body: "Not held." });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(board.read("items/0001-one.md")).toContain("Not held.");
+  });
+
+  it.skipIf(!HAS_GIT || process.platform === "win32")(
+    "a comment made in the middle of a pull is refused, not written over by git; made again after the pull, it stays, and no line by unknown follows",
+    async () => {
+      const time = clock();
+      const { top, origin, first } = await sharedBoard(time);
+      createCard(first.ctx, "robin", { type: "task", title: "One" });
+      first.commit("the board");
+      first.git(["push", "-q", "-u", "origin", "main"]);
+      const here = clone(top, origin, "here", time);
+      checkBoard(here.ctx, { as: "claude", ack: true });
+      time.tick();
+      addComment(first.ctx, 1, { as: "robin", body: "From there." });
+      first.commit("a comment there");
+      first.git(["push", "-q"]);
+
+      const pulled = await midPull(top, here, () => refusalOf(() => addComment(here.ctx, 1, { as: "claude", body: "From here." })));
+      expect(pulled.code).toBe(0);
+      expect(pulled.value.code).toBe("busy");
+      expect(here.read("items/0001-one.md")).not.toContain("From here.");
+      expect(here.status()).toBe("");
+
+      time.tick();
+      addComment(here.ctx, 1, { as: "claude", body: "From here." });
+      expect(getCard(here.ctx, 1).card.thread.map((comment) => comment.body)).toEqual(["From there.", "From here."]);
+      expect(synthesized(here.ctx)).toEqual([]);
+    },
+    GIT_TIMEOUT
+  );
 });

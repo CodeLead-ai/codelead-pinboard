@@ -26,7 +26,8 @@ export function writeFileAtomic(file: string, text: string): void {
   }
 }
 
-function sleepSync(ms: number): void {
+/** Waits, blocking: what a write that waits for the lock (or for git) does between its looks. */
+export function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 

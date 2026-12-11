@@ -359,6 +359,21 @@ describe("the board's process: the API", () => {
     expect(readEvents(f.dir).events.filter(({ event }) => event.kind === "comment.added")).toHaveLength(1);
   });
 
+  it("POST /api/items/:id/comments while git writes the working tree is 503 busy in the core's words, and nothing is written", async () => {
+    const f = await fixture();
+    seed(f);
+    const { call } = await serve(f);
+    const card = fs.readFileSync(f.cardFile(1), "utf8");
+    const log = fs.readFileSync(path.join(f.dir, "events.jsonl"), "utf8");
+    fs.writeFileSync(path.join(f.root, ".git", "index.lock"), "");
+    const refused = await call<RefusalPayload>("POST", "/api/items/1/comments", { body: "Written during a pull." });
+    expect(refused.status).toBe(503);
+    expect(refused.body.refused).toBe("busy");
+    expect(refused.body.message).toMatch(/^Refused: git is writing the working tree \(a pull or a checkout is running: .*\); nothing was written\. Try again in a moment\./);
+    expect(fs.readFileSync(f.cardFile(1), "utf8")).toBe(card);
+    expect(fs.readFileSync(path.join(f.dir, "events.jsonl"), "utf8")).toBe(log);
+  }, 15_000);
+
   it("a comment naming files of this machine is written as the card cites them, which link to the editor, in board.json's workspace too (card #176)", async () => {
     const f = await fixture();
     seed(f);

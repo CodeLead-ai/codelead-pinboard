@@ -1073,7 +1073,7 @@ Every refusal, by the code `--json` gives it:
 | `stale` | 1 | The card changed since it was read (`--if-updated`), or while it was written; for a write that gives its base (the page's), a part it sets changed since; a schedule's file changed while it was written. |
 | `invalid` | 1 | A file of the board that cannot be read (a card, `board.json`, a cursor), or one id on two cards; a batch file that does not read, or two of its cards with one key. |
 | `imported` | 1 | `import` of a document it imported already. |
-| `busy` | 1 | Another writer holds the board's lock: retry. |
+| `busy` | 1 | Another writer holds the board's lock, or git is writing the working tree (a pull or a checkout is running) for more than two seconds: retry. |
 
 A command given several ids answers for each card; it exits 2 when every refusal is of a code
 that exits 2, and 1 when any is a rule's.
