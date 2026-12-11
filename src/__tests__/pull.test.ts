@@ -144,6 +144,51 @@ function synthesized(ctx: BoardContext): BoardEvent[] {
   return checkBoard(ctx, { as: "claude" }).synthesized;
 }
 
+/** A text as one word for sh, whatever it holds (a space, a quote). */
+function shWord(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Runs `git pull --ff-only` in a clone, and `during` in the middle of its checkout: git writes each
+ * card file through a smudge filter that holds the first one until `during` is done (ten seconds at
+ * most), so the log is already the new one and the cards are not. Whatever `during` does, the pull
+ * is let go and waited for before this returns or throws.
+ */
+async function midPull<T>(top: string, here: Machine, during: () => T): Promise<{ value: T; code: number | null }> {
+  const folder = path.join(top, "a filter");
+  fs.mkdirSync(folder, { recursive: true });
+  const mark = path.join(folder, "mark");
+  const go = path.join(folder, "go");
+  const script = path.join(folder, "hold.sh");
+  fs.writeFileSync(script, 'if [ ! -f "$2" ]; then : > "$1"; i=0; while [ ! -f "$2" ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done; fi\nexec cat\n');
+  here.git(["config", "filter.hold.smudge", `sh ${shWord(script)} ${shWord(mark)} ${shWord(go)}`]);
+  fs.mkdirSync(path.join(here.root, ".git", "info"), { recursive: true });
+  fs.writeFileSync(path.join(here.root, ".git", "info", "attributes"), `${BOARD.split(path.sep).join("/")}/items/*.md filter=hold\n`);
+
+  const pull = spawn("git", ["pull", "-q", "--ff-only"], { cwd: here.root, env: gitEnv(top), stdio: ["ignore", "pipe", "pipe"] });
+  let said = "";
+  pull.stdout.on("data", (chunk) => (said += String(chunk)));
+  pull.stderr.on("data", (chunk) => (said += String(chunk)));
+  const exited = new Promise<number | null>((resolve) => {
+    pull.on("close", resolve);
+    pull.on("error", () => resolve(null));
+  });
+  let value: T;
+  let code: number | null;
+  try {
+    for (let waited = 0; !fs.existsSync(mark); waited += 20) {
+      if (waited > 8000) throw new Error(`the pull never reached the card files: ${said}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    value = during();
+  } finally {
+    fs.writeFileSync(go, "");
+    code = await exited;
+  }
+  return { value, code };
+}
+
 describe.skipIf(!HAS_GIT)("after a pull", () => {
   it("a card made here and written again by a rebase with CRLF endings (core.autocrlf) is the same card: no line, and the working tree stays clean", async () => {
     const time = clock();
@@ -195,19 +240,6 @@ describe.skipIf(!HAS_GIT)("after a pull", () => {
       first.git(["push", "-q", "-u", "origin", "main"]);
 
       const here = clone(top, origin, "here", time);
-      // git runs a card file's smudge filter as it writes the file: this one holds the first card
-      // until the test says go (ten seconds at most), so that a reading runs in the middle of the
-      // pull's checkout.
-      const mark = path.join(top, "mark");
-      const go = path.join(top, "go");
-      const filter = path.join(top, "hold.sh");
-      fs.writeFileSync(
-        filter,
-        `#!/bin/sh\nif [ ! -f "${go}" ]; then : > "${mark}"; i=0; while [ ! -f "${go}" ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done; fi\nexec cat\n`,
-        { mode: 0o755 }
-      );
-      here.git(["config", "filter.hold.smudge", filter]);
-      fs.writeFileSync(path.join(here.root, ".git", "info", "attributes"), `${BOARD.split(path.sep).join("/")}/items/*.md filter=hold\n`);
       checkBoard(here.ctx, { as: "claude", ack: true });
 
       // The other machine comments on one, and moves two with a comment: each with its event.
@@ -218,26 +250,14 @@ describe.skipIf(!HAS_GIT)("after a pull", () => {
       first.commit("comments");
       first.git(["push", "-q"]);
 
-      const pull = spawn("git", ["pull", "-q", "--ff-only"], { cwd: here.root, env: gitEnv(top), stdio: ["ignore", "pipe", "pipe"] });
-      let said = "";
-      pull.stdout.on("data", (chunk) => (said += String(chunk)));
-      pull.stderr.on("data", (chunk) => (said += String(chunk)));
-      const exited = new Promise<number | null>((resolve) => pull.on("close", resolve));
-      let during: BoardEvent[];
-      try {
-        for (let waited = 0; !fs.existsSync(mark); waited += 20) {
-          if (waited > 8000) throw new Error(`the pull never reached the card files: ${said}`);
-          await new Promise((resolve) => setTimeout(resolve, 20));
-        }
+      const pulled = await midPull(top, here, () => {
         // The log is the new one; the cards are not written yet.
         expect(readEvents(here.ctx.dir).count).toBe(5);
         expect(here.read("items/0002-two.md")).toContain("column: inbox");
-        during = synthesized(here.ctx);
-      } finally {
-        fs.writeFileSync(go, "");
-      }
-      expect(await exited).toBe(0);
-      expect(during).toEqual([]);
+        return synthesized(here.ctx);
+      });
+      expect(pulled.code).toBe(0);
+      expect(pulled.value).toEqual([]);
 
       expect(here.read("items/0002-two.md")).toContain("column: backlog");
       expect(synthesized(here.ctx)).toEqual([]);
