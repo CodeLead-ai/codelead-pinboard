@@ -417,6 +417,31 @@ describe("the log and the cards as git leaves them", () => {
     expect(synthesized(board.ctx).map((event) => event.data)).toEqual([{ synthesized: true, fields: ["column"] }]);
   });
 
+  it("a state kept by the earlier version: one taken from a card that could not be read gives no line; a change made by hand afterwards is announced", async () => {
+    const time = clock();
+    const board = await boardBesideGit(time);
+    createCard(board.ctx, "robin", { type: "task", title: "One" });
+    createCard(board.ctx, "robin", { type: "task", title: "Two" });
+    addComment(board.ctx, 1, { as: "robin", body: "A comment." });
+    checkBoard(board.ctx, { as: "claude", ack: true });
+
+    // The state as the earlier version kept it: no last event; card 1's taken in the middle of a
+    // merge (its file could not be read: no parts, the file's digest of then), card 2's as usual.
+    const states = JSON.parse(board.read("cursors/.cards.json")) as { cards: Record<string, Record<string, unknown>> };
+    const cards = Object.fromEntries(Object.entries(states.cards).map(([key, { last: _last, ...state }]) => [key, state]));
+    cards["1"] = { ...cards["1"], hash: "0123456789abcdef", parts: {} };
+    board.write("cursors/.cards.json", `${JSON.stringify({ cards })}\n`);
+    expect(synthesized(board.ctx)).toEqual([]);
+
+    for (const [file, title] of [["items/0001-one.md", "One"], ["items/0002-two.md", "Two"]] as const) {
+      board.write(file, board.read(file).replace(`title: "${title}"`, `title: "${title}, by hand"`));
+    }
+    expect(synthesized(board.ctx).map((event) => [event.item, event.data])).toEqual([
+      [1, { synthesized: true, fields: ["title"] }],
+      [2, { synthesized: true, fields: ["title"] }]
+    ]);
+  });
+
   it("an index lock left by a git that stopped (older than ten minutes) is not git writing: a change made by hand is announced", async () => {
     const time = clock();
     const board = await boardBesideGit(time);

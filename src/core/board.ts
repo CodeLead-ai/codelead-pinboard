@@ -860,6 +860,11 @@ function unrecordedEvent(ctx: BoardContext, item: LoadedCard, state: CardState |
     return { at: at(), by: UNKNOWN_PARTICIPANT, item: itemId, kind: "item.created", data: { synthesized: true, file: item.file, ...(item.card ? { title: item.card.title } : {}), ...unreadable } };
   }
   if (state.hash === digest(item.raw) || !sameLog(state, named)) return undefined;
+  // A state kept by an earlier version (no last event) with no parts was taken from a file that
+  // could not be read (a merge's conflict, a write seen half done): the card that reads now is
+  // taken as it is. Such a state kept one count ahead (a line it wrote, dropped by hand) cannot be
+  // told from a right one, and may still give one line at the first reading.
+  if (state.last === undefined && Object.keys(state.parts).length === 0 && item.card) return undefined;
   const fields = item.card ? changedParts(state.parts, partsOf(item.card)) : [];
   if (item.card && fields.length === 0) return undefined;
   return { at: at(), by: UNKNOWN_PARTICIPANT, item: itemId, kind: "item.updated", data: { synthesized: true, fields, ...unreadable } };
