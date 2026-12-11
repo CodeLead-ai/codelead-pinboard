@@ -4,9 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runBoardServe } from "../cli/board.js";
-import { addComment, boardContext, createCard, createCards, initBoard, moveCard, readEvents, type BoardContext, type NewCardInput, type Participant } from "../core/index.js";
+import { addComment, boardContext, createCard, createCards, initBoard, LOCK_FILE, moveCard, readEvents, type BoardContext, type NewCardInput, type Participant } from "../core/index.js";
 import {
   createBoardServer,
   vscodeHref,
@@ -113,8 +113,8 @@ interface Running {
   call: <T>(method: string, route: string, body?: unknown, headers?: Record<string, string>) => Promise<{ status: number; body: T }>;
 }
 
-async function serve(f: Fixture, options: { watch?: boolean; settleMs?: number } = {}): Promise<Running> {
-  const server = createBoardServer({ dir: f.dir, root: f.root, home: "/home/tester", now: f.now, pageDir: f.pageDir, watch: options.watch ?? false, debounceMs: 20, settleMs: options.settleMs ?? 60, log: () => undefined });
+async function serve(f: Fixture, options: { watch?: boolean; settleMs?: number; log?: (line: string) => void } = {}): Promise<Running> {
+  const server = createBoardServer({ dir: f.dir, root: f.root, home: "/home/tester", now: f.now, pageDir: f.pageDir, watch: options.watch ?? false, debounceMs: 20, settleMs: options.settleMs ?? 60, log: options.log ?? (() => undefined) });
   const { url, port } = await server.listen(0);
   cleanups.push(() => server.close());
   const call = async <T>(method: string, route: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: T }> => {
@@ -581,27 +581,108 @@ describe("the board's process: the event stream and the watcher", () => {
     expect((await stream.next((message) => message.event === "card")).data).toEqual({ id: 3, removed: true });
   });
 
-  it("the watcher: while git holds its index's lock (writing the working tree), a change without an event waits; once git is done, it is announced", async () => {
+  it("the watcher: while git holds its index's lock (writing the working tree), a change without an event waits, and the log says so once; once git is done, it is announced", async () => {
     const f = await fixture();
     seed(f);
     const lock = path.join(f.root, ".git", "index.lock");
     fs.writeFileSync(lock, "");
-    const { url } = await serve(f, { watch: true, settleMs: 300 });
+    const logged: string[] = [];
+    const { url } = await serve(f, { watch: true, settleMs: 100, log: (line) => logged.push(line) });
     const stream = openStream(new URL("/api/stream", url).toString());
     await stream.next((message) => message.event === "ready");
 
     const file = f.cardFile(2);
     fs.writeFileSync(file, `${fs.readFileSync(file, "utf8")}\n### claude · 2026-10-04T10:10:00Z\nWritten while git was at work.\n`);
     await stream.next((message) => message.event === "card");
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    expect(readEvents(f.dir).events.filter(({ event }) => event.by === "unknown")).toHaveLength(0);
+    // Many quiet times of waiting: no line, and one word in the log.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(unknownLines(f.dir)).toBe(0);
+    const said = logged.filter((line) => line.includes("git has been writing the working tree"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(lock);
 
     fs.rmSync(lock);
     const synthesized = await stream.next((message) => message.event === "event", 5000);
     expect(synthesized.data).toMatchObject({ by: "unknown", item: 2, kind: "item.updated", data: { synthesized: true, fields: ["thread"] } });
-    expect(readEvents(f.dir).events.filter(({ event }) => event.by === "unknown")).toHaveLength(1);
+    expect(unknownLines(f.dir)).toBe(1);
   });
+
+  it("the watcher: a lock left by a git that stopped (older than ten minutes) does not hold the announcement", async () => {
+    const f = await fixture();
+    seed(f);
+    const lock = path.join(f.root, ".git", "index.lock");
+    fs.writeFileSync(lock, "");
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(lock, hourAgo, hourAgo);
+    const { url } = await serve(f, { watch: true, settleMs: 100 });
+    const stream = openStream(new URL("/api/stream", url).toString());
+    await stream.next((message) => message.event === "ready");
+
+    const file = f.cardFile(2);
+    fs.writeFileSync(file, `${fs.readFileSync(file, "utf8")}\n### claude · 2026-10-04T10:10:00Z\nWritten by hand.\n`);
+    const synthesized = await stream.next((message) => message.event === "event", 5000);
+    expect(synthesized.data).toMatchObject({ by: "unknown", item: 2, data: { synthesized: true, fields: ["thread"] } });
+  });
+
+  /**
+   * The core may decline the watcher's reading after the watcher looked at git: git takes its lock,
+   * or a line is appended to the log, while the core reads the cards. The change is still owed: the
+   * watcher tries again after the quiet time, and announces it.
+   */
+  for (const [what, act] of [
+    [
+      "a line appended to the log",
+      (f: Fixture): void => {
+        fs.appendFileSync(path.join(f.dir, "events.jsonl"), `${JSON.stringify({ at: "2026-10-04T10:30:00Z", by: "robin", kind: "board.note", data: {} })}\n`);
+      }
+    ],
+    [
+      "git taking its index's lock, and letting go a moment later",
+      (f: Fixture): void => {
+        const lock = path.join(f.root, ".git", "index.lock");
+        fs.writeFileSync(lock, "");
+        setTimeout(() => fs.rmSync(lock, { force: true }), 30);
+      }
+    ]
+  ] as const) {
+    it(`the watcher: a reading the core declines (${what} while it reads) is tried again, and the change without an event is announced`, async () => {
+      const f = await fixture();
+      seed(f);
+      const { url } = await serve(f, { watch: true, settleMs: 150 });
+      const stream = openStream(new URL("/api/stream", url).toString());
+      await stream.next((message) => message.event === "ready");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      // The first time the core reads card 1 under the board's lock (its reading for changes without an event), `act` runs.
+      const target = fs as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const real = fs.readFileSync;
+      let acted = false;
+      const spy = vi.spyOn(target, "readFileSync").mockImplementation((...args: unknown[]) => {
+        const value = (real as (...rest: unknown[]) => unknown)(...args);
+        if (!acted && path.resolve(String(args[0])) === path.resolve(f.cardFile(1)) && fs.existsSync(path.join(f.dir, LOCK_FILE))) {
+          acted = true;
+          act(f);
+        }
+        return value;
+      });
+      try {
+        const file = f.cardFile(2);
+        fs.writeFileSync(file, `${fs.readFileSync(file, "utf8")}\n### claude · 2026-10-04T10:10:00Z\nWritten by hand.\n`);
+        const synthesized = await stream.next((message) => message.event === "event" && (message.data as { by?: string }).by === "unknown", 5000);
+        expect(acted).toBe(true);
+        expect(synthesized.data).toMatchObject({ by: "unknown", item: 2, data: { synthesized: true, fields: ["thread"] } });
+        expect(unknownLines(f.dir)).toBe(1);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  }
 });
+
+/** How many lines of the log are by `unknown`: the changes announced as made without an event. */
+function unknownLines(dir: string): number {
+  return readEvents(dir).events.filter(({ event }) => event.by === "unknown").length;
+}
 
 describe("codelead board serve", () => {
   it("serves the board on the port asked for, answers, and stops when told", async () => {

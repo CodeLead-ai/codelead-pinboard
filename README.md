@@ -956,7 +956,9 @@ the working tree clean:
 - a card that cannot be read while a merge's conflict is in it: the events that came with the
   merge explain the card once the conflict is resolved;
 - a reading made while git writes the working tree (it holds `index.lock`; git writes the log
-  before the cards): the next reading judges the files.
+  before the cards): the next reading judges the files, and the page's process tries again after
+  its quiet time, saying in its log when git has held it a long while. A lock older than ten
+  minutes was left by a git that stopped, and does not count.
 
 ### `cursors/<participant>.json`
 

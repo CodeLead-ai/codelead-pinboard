@@ -176,25 +176,37 @@ export function findRepositoryRoot(start: string): string | undefined {
   }
 }
 
+/** How old git's index lock may be and still count as held: ten minutes (see `gitWritingLock`). */
+export const GIT_LOCK_STALE_MS = 10 * 60_000;
+
 /**
- * True while git writes the working tree of the repository a folder is in: git holds its index's
- * lock (`index.lock`) through a checkout, a merge, each step of a rebase, a reset, a stash. A
- * linked worktree's `.git` is a file that names its own git folder. False outside git.
+ * The index's lock (`index.lock`) git holds while it writes the working tree of the repository a
+ * folder is in (a checkout, a merge, each step of a rebase, a reset, a stash), or undefined when git
+ * is not writing it, or outside git. A linked worktree's `.git` is a file that names its own git
+ * folder. A lock older than ten minutes was left by a git that crashed or was killed, and does not
+ * count: git holds the lock for as long as its command runs, `git commit` while its message is
+ * written in an editor too, so the cutoff is long.
  */
-export function gitIsWriting(dir: string): boolean {
+export function gitWritingLock(dir: string): string | undefined {
   const root = findRepositoryRoot(dir);
-  if (root === undefined) return false;
+  if (root === undefined) return undefined;
   let gitDir = path.join(root, ".git");
   try {
     if (!fs.statSync(gitDir).isDirectory()) {
       const named = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(gitDir, "utf8"));
-      if (!named) return false;
+      if (!named) return undefined;
       gitDir = path.resolve(root, named[1]!);
     }
+    const lock = path.join(gitDir, "index.lock");
+    return Date.now() - fs.statSync(lock).mtimeMs <= GIT_LOCK_STALE_MS ? lock : undefined;
   } catch {
-    return false;
+    return undefined;
   }
-  return fs.existsSync(path.join(gitDir, "index.lock"));
+}
+
+/** True while git writes the working tree of the repository a folder is in (`gitWritingLock`). */
+export function gitIsWriting(dir: string): boolean {
+  return gitWritingLock(dir) !== undefined;
 }
 
 /**
@@ -903,10 +915,11 @@ function filesSeen(ctx: BoardContext, items: LoadedCard[], log: { before?: FileS
  * appended, the cards it read and the log as it read it. Runs under the board's lock.
  *
  * git writes the log before the cards (a pull, a rebase, a checkout), so a reading made while git
- * writes, or one during which the log changed, can pair a log with cards of another version: it
- * writes no line and keeps nothing, and the next reading judges the files.
+ * writes, or one during which the log changed, can pair a log with cards of another version: it is
+ * declined (`declined` says why), writes no line and keeps nothing, and the next reading judges the
+ * files.
  */
-function readAndSynthesize(ctx: BoardContext): { synthesized: BoardEvent[]; items: LoadedCard[]; log: ReturnType<typeof readEvents> } {
+function readAndSynthesize(ctx: BoardContext): { synthesized: BoardEvent[]; items: LoadedCard[]; log: ReturnType<typeof readEvents>; declined?: Declined } {
   const before = fileStamp(eventsPath(ctx.dir));
   // After the log's stamp: git that wrote the log before it still holds its lock while it writes the cards.
   const gitWrote = gitIsWriting(ctx.dir);
@@ -915,7 +928,8 @@ function readAndSynthesize(ctx: BoardContext): { synthesized: BoardEvent[]; item
   const items = readItems(ctx, true);
   const end = fileStamp(eventsPath(ctx.dir));
   const logKept = before === undefined ? end === undefined : sameStamp(before, end);
-  if (gitWrote || !logKept || gitIsWriting(ctx.dir)) return { synthesized: [], items, log };
+  if (gitWrote || gitIsWriting(ctx.dir)) return { synthesized: [], items, log, declined: "git" };
+  if (!logKept) return { synthesized: [], items, log, declined: "log" };
   const named = namedByItem(log.events);
   const states = readCardStates(ctx.dir);
   const next: Record<string, CardState> = {};
@@ -937,13 +951,29 @@ function readAndSynthesize(ctx: BoardContext): { synthesized: BoardEvent[]; item
   return { synthesized, items, log };
 }
 
+/** Why a reading for changes without an event was declined: git was writing the working tree, or the log changed while it was read. */
+export type Declined = "git" | "log";
+
 /**
  * Appends `item.updated` by `unknown` for every card whose file changed with no event naming it
  * since this machine last looked, and `item.created` by `unknown` for a card that appeared with
- * no event at all; the event's time is the file's. Returns what it appended.
+ * no event at all; the event's time is the file's. Returns what it appended: nothing, too, when the
+ * reading was declined (`trySynthesizeEvents` says so), and the next reading judges the files.
  */
 export function synthesizeEvents(ctx: BoardContext): BoardEvent[] {
-  return withBoardLock(ctx.dir, () => readAndSynthesize(ctx).synthesized);
+  return trySynthesizeEvents(ctx).events;
+}
+
+/**
+ * `synthesizeEvents`, saying when the reading was declined (`declined`): nothing was written, and
+ * the changes are still owed. A caller that announces them, as the page's watcher does, tries again
+ * later.
+ */
+export function trySynthesizeEvents(ctx: BoardContext): { events: BoardEvent[]; declined?: Declined } {
+  return withBoardLock(ctx.dir, () => {
+    const read = readAndSynthesize(ctx);
+    return { events: read.synthesized, ...(read.declined ? { declined: read.declined } : {}) };
+  });
 }
 
 // ---------------------------------------------------------------------------------------------

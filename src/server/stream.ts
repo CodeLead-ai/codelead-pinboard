@@ -4,14 +4,14 @@ import path from "node:path";
 import {
   cardRanks,
   digest,
-  gitIsWriting,
+  gitWritingLock,
   isBoardRefusal,
   LOCK_FILE,
   readSchedules,
   readBoard,
   readEvents,
   readyWaits,
-  synthesizeEvents,
+  trySynthesizeEvents,
   type BoardConfig,
   type BoardContext,
   type BoardView,
@@ -57,6 +57,9 @@ interface Client {
   res: ServerResponse;
 }
 
+/** After how many quiet times in a row of waiting for git the watcher says so in the log, once. */
+const GIT_WAITS_SAID = 3;
+
 function idOf(key: string): CardId {
   return /^\d+$/.test(key) ? Number(key) : key;
 }
@@ -80,6 +83,8 @@ export class BoardStream {
   private schedules = "";
   private cardsChangedAt = 0;
   private synthesisOwed = false;
+  /** How many quiet times in a row the announcement has waited for git to finish writing. */
+  private gitWaits = 0;
   private closed = false;
 
   public constructor(
@@ -356,15 +361,25 @@ export class BoardStream {
       return;
     }
     this.settle = undefined;
-    if (gitIsWriting(this.ctx.dir)) {
-      // git is writing the working tree; the core would read nothing from it: wait as long again.
-      this.cardsChangedAt = Date.now();
-      this.settle = setTimeout(() => this.synthesizeWhenSettled(), this.options.settleMs);
+    // git is writing the working tree: the core would decline the reading. Wait as long again.
+    const lock = gitWritingLock(this.ctx.dir);
+    if (lock !== undefined) {
+      this.gitWaits += 1;
+      if (this.gitWaits === GIT_WAITS_SAID) {
+        this.options.log(
+          `Pinboard: git has been writing the working tree for ${Math.round((this.gitWaits * this.options.settleMs) / 1000)} seconds (${lock} is there); changes made without an event are announced once it is done. A lock left by a git that stopped counts no more ten minutes after it was made.`
+        );
+      }
+      this.synthesizeLater();
       return;
     }
+    this.gitWaits = 0;
     this.synthesisOwed = false;
     try {
-      if (synthesizeEvents(this.ctx).length > 0) this.scan();
+      const result = trySynthesizeEvents(this.ctx);
+      // Declined (git began writing, or the log changed, while the core read): still owed.
+      if (result.declined) this.synthesizeLater();
+      else if (result.events.length > 0) this.scan();
     } catch (error) {
       if (isBoardRefusal(error) && error.code === "busy") {
         // Another writer holds the board: try again shortly.
@@ -375,5 +390,13 @@ export class BoardStream {
       }
       this.options.log(`Pinboard: could not announce the changes made without an event: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /** The changes made without an event are owed again, a quiet time from now. */
+  private synthesizeLater(): void {
+    this.synthesisOwed = true;
+    this.cardsChangedAt = Date.now();
+    if (this.settle) clearTimeout(this.settle);
+    this.settle = setTimeout(() => this.synthesizeWhenSettled(), this.options.settleMs);
   }
 }

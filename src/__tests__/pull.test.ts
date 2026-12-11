@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addComment, boardContext, checkBoard, createCard, initBoard, moveCard, parseCardText, readEvents, type BoardContext, type BoardEvent, type Participant } from "../core/index.js";
+import { addComment, boardContext, checkBoard, createCard, gitIsWriting, initBoard, moveCard, parseCardText, readEvents, type BoardContext, type BoardEvent, type Participant } from "../core/index.js";
 
 /**
  * A board shared by git between machines: what a pull, a rebase, a conflict or a checkout leaves in
@@ -415,6 +415,23 @@ describe("the log and the cards as git leaves them", () => {
     // A hand edit with no event, after git is done: announced.
     board.write(file, board.read(file).replace("column: inbox", "column: backlog"));
     expect(synthesized(board.ctx).map((event) => event.data)).toEqual([{ synthesized: true, fields: ["column"] }]);
+  });
+
+  it("an index lock left by a git that stopped (older than ten minutes) is not git writing: a change made by hand is announced", async () => {
+    const time = clock();
+    const board = await boardBesideGit(time);
+    createCard(board.ctx, "robin", { type: "task", title: "One" });
+    checkBoard(board.ctx, { as: "claude", ack: true });
+    const lock = path.join(board.gitDir, "index.lock");
+    fs.writeFileSync(lock, "");
+    expect(gitIsWriting(board.ctx.dir)).toBe(true);
+    const old = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(lock, old, old);
+    expect(gitIsWriting(board.ctx.dir)).toBe(false);
+
+    const file = "items/0001-one.md";
+    board.write(file, board.read(file).replace('title: "One"', 'title: "One, by hand"'));
+    expect(synthesized(board.ctx).map((event) => event.data)).toEqual([{ synthesized: true, fields: ["title"] }]);
   });
 
   it("a reading during which the log changed (git wrote it while the cards were read) writes no line and keeps nothing", async () => {
